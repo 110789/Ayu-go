@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 服务图标：电池（1.0.76 起） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:pathData="M2.5,8 h17 v8 h-17 z" />
+    <path android:strokeColor="#000000" android:strokeWidth="2.4"
+        android:strokeLineCap="round" android:pathData="M22,11 v2" />
+    <path android:strokeColor="#000000" android:strokeWidth="2"
+        android:strokeLineCap="round" android:pathData="M6,11 v2 M10,11 v2" />
+</vector>

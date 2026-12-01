@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 服务图标：芯片（1.0.76 起） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:pathData="M7,7 h10 v10 h-10 z" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:pathData="M10,10 h4 v4 h-4 z" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:pathData="M9.5,3.5 v3.5 M14.5,3.5 v3.5 M9.5,17 v3.5 M14.5,17 v3.5 M3.5,9.5 H7 M3.5,14.5 H7 M17,9.5 h3.5 M17,14.5 h3.5" />
+</vector>

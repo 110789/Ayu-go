@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Miuix 风格·深色（1.0.40 起）：#161618 底 + #232326 卡 + 提亮的蓝 #5c9bff；
+         大按钮保持和浅色一样的 #3482ff（dict 深色截图里开始处理按钮就是这个蓝）。
+         系统深色时自动用这份。卡片没有阴影，只靠描边区分。 -->
+    <color name="brand_blue">#5c9bff</color>
+
+    <color name="text_primary">#f5f5f7</color>
+    <color name="text_secondary">#b3b8cc</color>
+    <color name="text_muted">#8b90a5</color>
+    <color name="log_bg">#66000000</color>
+    <color name="log_text">#e8e6f0</color>
+
+    <color name="danger">#f97066</color>
+    <color name="running_green">#5c9bff</color>
+    <color name="dot_stopped">#7a7f96</color>
+
+    <!-- 状态卡：深灰底 + 白字；选中页签 pill：深蓝底 + 亮蓝字 -->
+    <color name="status_card_text">#f5f5f7</color>
+    <color name="tab_selected_bg">#3d5c9bff</color>
+    <color name="tab_selected_text">#5c9bff</color>
+
+    <!-- 卡片：深灰底 + 灰描边；数字格/筛选条底：深灰；按钮是深灰 tonal -->
+    <color name="glass_fill">#29ffffff</color>
+    <color name="glass_border">#40ffffff</color>
+    <color name="glass_chip_fill">#33000000</color>
+    <color name="glass_chip_border">#2effffff</color>
+    <color name="nav_glass_fill">#e6232326</color>
+    <color name="divider">#26ffffff</color>
+
+    <!-- 磨砂卡片底（深色版，1.0.50 起）：80% 深灰；1.0.62 起加到 25% 白；1.0.63 起回调到 20% 白，让光斑透出来；
+         1.0.67 起改成深灰实底（按用户发的 v2 图）：20% 白在深色渐变上糊成一大块浅灰板子，深色卡片就该是深的 -->
+    <color name="glass_card_fill">#cc232326</color>
+
+    <!-- 状态芯片：开 = 深蓝底 + 亮蓝字，关 = 透明底灰字灰边 -->
+    <color name="chip_on_bg">#405c9bff</color>
+    <color name="chip_on_text">#5c9bff</color>
+
+    <!-- 筛选条选中段 / 状态卡蓝渐变（深色版，1.0.49 起） -->
+
+    <!-- 主按钮：蓝底白字（和浅色同色） -->
+    <color name="primary_btn_bg">#3482ff</color>
+    <color name="primary_btn_text">#ffffffff</color>
+
+    <!-- 兼容旧名字（有引用残留时仍显示正确） -->
+    <color name="input_border">#40ffffff</color>
+
+    <!-- 1.0.69：深色跟随系统，不再铺彩色底——三段渐变写成纯黑，光斑全透明；
+         原来深蓝/深紫/深青的渐变 + 彩色光斑在深色下就是一块彩色底，用户不要。 -->
+    <color name="gradient_top">#000000</color>
+    <color name="gradient_mid">#000000</color>
+    <color name="gradient_bottom">#000000</color>
+    <color name="blob_a">#00000000</color>
+    <color name="blob_b">#00000000</color>
+    <color name="blob_c">#00000000</color>
+    <color name="glass_sheen_start">#33ffffff</color>
+    <color name="glass_sheen_end">#00ffffff</color>
+    <color name="glass_pill_fill">#33ffffff</color>
+    <!-- 液态玻璃（1.0.61 起）：底暗边 + 斜向反光；1.0.62 起斜向反光加亮、底暗边停用 -->
+    <color name="glass_sheen_diag">#33ffffff</color>
+    <color name="primary_btn_top">#6faaff</color>
+    <color name="primary_rim">#4dffffff</color>
+    <color name="switch_off">#40ffffff</color>
+    <color name="switch_on">#30d158</color>
+    <color name="status_off_fill">#1fffffff</color>
+    <!-- 顶栏新设计（1.0.72 起，按用户发的图）：圆环 + 两个小卡片 + 波纹线 -->
+    <color name="ring_track">#2c3a52</color>
+    <color name="ring_arc">#5c9bff</color>
+    <color name="ring_check">#5c9bff</color>
+    <color name="icon_pulse">#34d399</color>
+    <color name="icon_server">#5c9bff</color>
+    <color name="icon_server_dot">#1a2b4d</color>
+    <color name="icon_circle_green_bg">#1d3a2a</color>
+    <color name="icon_circle_blue_bg">#1a2b4d</color>
+    <color name="pill_fill">#2c2c30</color>
+    <color name="pill_border">#3a3a3f</color>
+    <color name="pill_selected_fill">#1a2b4d</color>
+    <color name="pill_selected_border">#5c9bff</color>
+    <color name="pill_gray_fill">#2e2e33</color>
+    <color name="pill_gray_border">#44444a</color>
+    <color name="waves">#333338</color>
+    <!-- 服务图标（1.0.74 起）：六组主色，图标名按组取 tint + bg -->
+    <color name="dot_running">#34d399</color>
+    <color name="svc_icon_stopped_bg">#2e2e33</color>
+    <color name="svc_tint_blue">#5c9bff</color>
+    <color name="svc_bg_blue">#1a2b4d</color>
+    <color name="svc_tint_green">#34d399</color>
+    <color name="svc_bg_green">#1d3a2a</color>
+    <color name="svc_tint_purple">#a99be8</color>
+    <color name="svc_bg_purple">#2b2547</color>
+    <color name="svc_tint_orange">#f5a65b</color>
+    <color name="svc_bg_orange">#3d2c1a</color>
+    <color name="svc_tint_teal">#2bc5c5</color>
+    <color name="svc_bg_teal">#173a3a</color>
+    <color name="svc_tint_gray">#a8adb8</color>
+    <color name="svc_bg_gray">#2e2e33</color>
+</resources>

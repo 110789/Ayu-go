@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.ayugo.manager"
+    android:versionCode="105"
+    android:versionName="1.0.104">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+
+    <!-- 通知权限（1.0.81 起补上）：之前只写了代码里弹授权，没在清单里
+         声明这个权限，所以设置里的通知开关是灰的点不开、弹授权也弹
+         不出来，通知全被系统静默拦掉。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- 面板功能（1.0.84 起）：WebView 要联网。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".AddServiceActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".AddTaskActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".TuneActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".LogActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard" />
+
+        <!-- 服务面板（1.0.84 起）：WebView 打开服务自带的网页面板。 -->
+        <activity
+            android:name=".PanelActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 通知接收器（1.0.80 起）：守护进程发显式广播到这里，App 再用
+             自己的 NotificationManager 发通知。exported=true，不然
+             root 的 am broadcast 发不进来。 -->
+        <!-- J-P1-2：去掉 intent-filter，只留显式 -n 可达——之前任何 App 发一条隐式广播
+             就能以 Ayu-go 的名义弹通知；exported 保持 true，root 的显式广播仍可达。 -->
+        <receiver
+            android:name=".NotifyReceiver"
+            android:exported="true" />
+    </application>
+</manifest>

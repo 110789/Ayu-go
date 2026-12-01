@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 服务图标：图片（1.0.76 起） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineJoin="round"
+        android:pathData="M3.5,5 h17 v14 h-17 z" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:pathData="M9,10 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M4.5,17.5 L10,13 l3.5,3 2.5,-2 3.5,3" />
+</vector>

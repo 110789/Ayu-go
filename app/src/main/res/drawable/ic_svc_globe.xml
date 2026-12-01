@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 服务图标：地球（1.0.74 起，描边由 ImageView 的 colorFilter 上色） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:pathData="M12,12 m-9,0 a9,9 0 1,0 18,0 a9,9 0 1,0 -18,0" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:pathData="M12,3 c-2.2,0 -4,4 -4,9 s1.8,9 4,9 4,-4 4,-9 -1.8,-9 -4,-9z" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:pathData="M3.5,12 h17" />
+</vector>

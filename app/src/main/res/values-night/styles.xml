@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      深色版主题（1.0.98 起）：与 res/values/styles.xml 同结构镜像。
+      系统深色时才加载这份，所以 AppTheme 的 parent 必须是深色平台主题
+      （android:Theme.Material.NoActionBar），冷启动窗口背景才不会先闪
+      一下浅色再切深色。windowBackground 仍是 @drawable/bg_gradient，
+      它引用的 gradient_* 与 blob_* 在 values-night/colors.xml 里已是纯黑，
+      所以夜间值自动就是深色；colorPrimary 等同理走夜间颜色值。
+      注意：原生 android:Theme.Material.* 里没有 DayNight 父主题
+      （DayNight 是 AppCompat 才有的），深浅两套主题都在这里定义，
+      由 UiHelper.applyTheme() 在每个 Activity 打开前按系统深色模式二选一；
+      状态栏/导航栏透明与亮暗图标在代码里处理（setupEdgeToEdge）。
+      AppTheme.Light 在夜间资源里只是结构镜像——applyTheme() 深色时
+      选的是 AppTheme.Dark，不会走到它。
+    -->
+    <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/bg_gradient</item>
+        <item name="android:colorPrimary">@color/text_primary</item>
+        <item name="android:colorPrimaryDark">@color/text_primary</item>
+        <item name="android:colorAccent">@color/text_primary</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <style name="AppTheme.Light" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@drawable/bg_gradient</item>
+        <item name="android:colorPrimary">@color/text_primary</item>
+        <item name="android:colorPrimaryDark">@color/text_primary</item>
+        <item name="android:colorAccent">@color/text_primary</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <style name="AppTheme.Dark" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/bg_gradient</item>
+        <item name="android:colorPrimary">@color/text_primary</item>
+        <item name="android:colorPrimaryDark">@color/text_primary</item>
+        <item name="android:colorAccent">@color/text_primary</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:angle="135" android:startColor="@color/gradient_top" android:centerColor="@color/gradient_mid" android:endColor="@color/gradient_bottom" android:type="linear" />
+        </shape>
+    </item>
+    <item android:width="460dp" android:height="460dp" android:gravity="top|start" android:top="-120dp" android:left="-140dp">
+        <shape android:shape="rectangle">
+            <gradient android:type="radial" android:gradientRadius="50%" android:centerX="0.5" android:centerY="0.5" android:startColor="@color/blob_a" android:endColor="#00000000" />
+        </shape>
+    </item>
+    <item android:width="440dp" android:height="440dp" android:gravity="top|end" android:top="240dp" android:right="-190dp">
+        <shape android:shape="rectangle">
+            <gradient android:type="radial" android:gradientRadius="50%" android:centerX="0.5" android:centerY="0.5" android:startColor="@color/blob_b" android:endColor="#00000000" />
+        </shape>
+    </item>
+    <item android:width="420dp" android:height="420dp" android:gravity="bottom|start" android:bottom="-80dp" android:left="-130dp">
+        <shape android:shape="rectangle">
+            <gradient android:type="radial" android:gradientRadius="50%" android:centerX="0.5" android:centerY="0.5" android:startColor="@color/blob_c" android:endColor="#00000000" />
+        </shape>
+    </item>
+</layer-list>

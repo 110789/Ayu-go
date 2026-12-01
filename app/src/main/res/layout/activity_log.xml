@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root_layout"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="20dp">
+
+    <TextView
+        android:id="@+id/log_title"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="日志"
+        android:textSize="20sp"
+        android:textStyle="bold"
+        android:textColor="@color/text_primary" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginTop="14dp"
+        android:background="@color/log_bg"
+        android:scrollbars="none">
+
+        <TextView
+            android:id="@+id/log_body"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:padding="14dp"
+            android:text="加载中…"
+            android:textColor="@color/log_text"
+            android:textSize="12sp"
+            android:typeface="monospace"
+            android:lineSpacingExtra="2dp" />
+    </ScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:stateListAnimator="@null"
+            android:elevation="0dp"
+            android:id="@+id/btn_refresh_log"
+            android:layout_width="0dp"
+            android:layout_height="50dp"
+            android:layout_weight="1"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/bg_button_primary"
+            android:text="刷新"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:textColor="@color/primary_btn_text" />
+
+        <Button
+            android:stateListAnimator="@null"
+            android:elevation="0dp"
+            android:id="@+id/btn_close_log"
+            android:layout_width="0dp"
+            android:layout_height="50dp"
+            android:layout_weight="1"
+            android:layout_marginStart="5dp"
+            android:background="@drawable/bg_button_secondary"
+            android:text="关闭"
+            android:textSize="15sp"
+            android:textColor="@color/text_primary" />
+    </LinearLayout>
+</LinearLayout>

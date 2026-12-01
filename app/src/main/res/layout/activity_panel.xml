@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 服务面板（1.0.84 起）：1.0.96 起普通正常显示——只有一个 match_parent 的
+     WebView，状态栏正常显示、内容排在状态栏下面；返回即退出并杀掉 WebView。 -->
+<WebView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/panel_webview"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#F5F5F7" />

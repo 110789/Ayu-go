@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 服务图标：服务器（1.0.74 起，三层机架） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:pathData="M4,4.5 h16 v5 H4 z" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:pathData="M4,11 h16 v5 H4 z" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:pathData="M4,17.5 h16 v2.5 H4 z" />
+    <path android:strokeColor="#000000" android:strokeWidth="2.4"
+        android:strokeLineCap="round" android:pathData="M7.5,7 h0.01 M7.5,13.5 h0.01" />
+</vector>

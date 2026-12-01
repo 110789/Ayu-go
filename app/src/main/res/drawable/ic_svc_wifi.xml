@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 服务图标：WiFi（1.0.76 起） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:pathData="M4,9.5 a12,12 0 0,1 16,0 M7,12.8 a8,8 0 0,1 10,0 M10,16 a4.5,4.5 0 0,1 4,0" />
+    <path android:fillColor="#000000"
+        android:pathData="M12,18.8 m-1.4,0 a1.4,1.4 0 1,0 2.8,0 a1.4,1.4 0 1,0 -2.8,0" />
+</vector>

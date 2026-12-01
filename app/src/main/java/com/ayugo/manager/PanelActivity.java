@@ -1,0 +1,253 @@
+package com.ayugo.manager;
+
+import android.app.Activity;
+import android.content.res.Configuration;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsetsController;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Toast;
+
+/** 服务面板（1.0.84 起）：打开某个服务自带的网页面板
+ *  （比如 sing-box 的 http://127.0.0.1:9090）。面板地址存在服务
+ *  配置的 url 字段里，编辑服务时填；卡片上的“UI”按钮只在
+ *  地址非空时显示。
+ *  1.0.96 起普通正常显示，不再强制全屏：1.0.85 的沉浸式全屏、
+ *  1.0.87 的 SHORT_EDGES 挖孔模式、1.0.89 的 displayCutout 内边距
+ *  全部拿掉，系统状态栏正常显示，WebView 按默认 fitsSystemWindows
+ *  排在状态栏下面，内容不再贴着顶边、也不再伸进挖孔区，显示正好。
+ *  返回键直接退出并杀掉 WebView，不在里面后退。
+ *  1.0.88 加视频全屏：WebView 只设 WebViewClient 时，HTML5 视频的
+ *  requestFullscreen 没人接，网页检测到全屏不可用就把全屏按钮置灰；
+ *  补 WebChromeClient 的 onShowCustomView/onHideCustomView 承接全屏，
+ *  返回键在全屏时先退全屏、再退面板。视频全屏是页面内的功能，
+ *  1.0.98：状态栏跟随系统深浅。浅色模式下状态栏底色 #F5F5F7、图标深色
+ *  （浅色状态栏外观），和面板顶部浅灰浑然一体、看得清；真机上系统
+ *  画出的浅色图标是深灰不是纯黑，不刺眼。深色模式下不改，保持系统
+ *  默认（深底+浅字）。无地址栏——面板是 WebView，本来就没有。 */
+public class PanelActivity extends Activity {
+
+    private WebView webView;
+    private boolean loadFailed = false;
+    // 1.0.88：当前视频全屏的自定义视图（非空 = 正在全屏）与它的回调。
+    private android.view.View customView;
+    private android.webkit.WebChromeClient.CustomViewCallback customViewCallback;
+
+    /** 面板地址归一化（卡片、编辑页、面板页三处共用）：
+     *  空 + port>0 → http://127.0.0.1:port；全是数字 → 当作端口；
+     *  没写 http(s):// → 前面补 http://；否则原样；都空 → ""。 */
+    public static String resolvePanelUrl(String url, int port) {
+        String u = url == null ? "" : url.trim();
+        if (u.isEmpty()) {
+            if (port > 0) return "http://127.0.0.1:" + port;
+            return "";
+        }
+        boolean allDigits = true;
+        for (int i = 0; i < u.length(); i++) {
+            if (!Character.isDigit(u.charAt(i))) { allDigits = false; break; }
+        }
+        if (allDigits) return "http://127.0.0.1:" + u;
+        if (u.regionMatches(true, 0, "http://", 0, 7)
+                || u.regionMatches(true, 0, "https://", 0, 8)) return u;
+        return "http://" + u;
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        // 1.0.96：普通正常显示，不强制全屏——不藏系统栏、不改挖孔模式、
+        // 不设透明栏色，状态栏正常显示，WebView 按默认排在状态栏下面。
+        UiHelper.applyTheme(this);
+        setContentView(R.layout.activity_panel);
+        // 1.0.98：状态栏跟随系统深浅。浅色模式下底色 #F5F5F7、图标深色，
+        // 和面板顶部浅灰浑然一体、看得清（之前浅色图标贴浅色底上看不清）；
+        // 深色模式下不改，保持系统默认深底+浅字。
+        applyStatusBar();
+
+        String url = getIntent().getStringExtra("panel_url");
+        if (url == null) url = "";
+
+        webView = findViewById(R.id.panel_webview);
+        // 1.0.98：WebView 底色先垫 #F5F5F7（sing-box 浅灰），页面加载前
+        // 不露白；页面自身底色盖住它，深色/彩色页面不受影响。
+        webView.setBackgroundColor(0xFFF5F5F7);
+        // 1.0.96：不再手动按挖孔加 padding，WebView 按系统默认
+        // fitsSystemWindows 排在状态栏下面，内容自然避开挖孔。
+        if (url.isEmpty()) {
+            toast("这个服务没有填面板地址");
+            finish();
+            return;
+        }
+        // 面板是 JS 写的（流量、代理组、连接都是前端渲染），不开 JS 和
+        // DOM 存储跑不起来；链接留在本 WebView 里，别跳外部浏览器。
+        webView.getSettings().setJavaScriptEnabled(true);
+        webView.getSettings().setDomStorageEnabled(true);
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return false; // 本页内的跳转都留在 WebView 里
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request,
+                                        WebResourceError error) {
+                // 只报主页面失败：子资源（图片/字体）失败不弹，避免刷屏。
+                if (request != null && request.isForMainFrame() && !loadFailed) {
+                    loadFailed = true;
+                    toast("面板加载失败：服务没起或地址不通，检查后再试");
+                }
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                // 1.0.98：页面底色兜底，仅浅色模式。页面自身底色透明或纯白/
+                // 近白（rgb 三通道都 >= 250）时才把 html/body 底色改成
+                // #F5F5F7；深色模式、彩色背景一律不注，不碰布局、不用 !important。
+                if (UiHelper.isNight(PanelActivity.this)) return;
+                view.evaluateJavascript(
+                        "(function(){function blank(c){if(!c)return true;"
+                        + "if(c==='transparent')return true;"
+                        + "var p=c.replace(/[^0-9.,]/g,'').split(',');"
+                        + "if(p.length<3)return true;"
+                        + "if(p.length>3&&parseFloat(p[3])===0)return true;"
+                        + "return +p[0]>=250&&+p[1]>=250&&+p[2]>=250;}"
+                        + "var b=getComputedStyle(document.body).backgroundColor;"
+                        + "var h=getComputedStyle(document.documentElement).backgroundColor;"
+                        + "if(blank(b)&&blank(h)){"
+                        + "document.documentElement.style.background='#F5F5F7';"
+                        + "document.body.style.background='#F5F5F7';}})();",
+                        null);
+            }
+        });
+        // 1.0.88：视频全屏承接。没有 WebChromeClient 时，HTML5 视频的
+        // requestFullscreen 没人接，网页检测到全屏不可用就把全屏按钮置灰
+        // （8080 影视面板就是这么灰掉的）；浏览器有完整 ChromeClient，
+        // 所以同一个面板在浏览器里能全屏。
+        webView.setWebChromeClient(new android.webkit.WebChromeClient() {
+            @Override
+            public void onShowCustomView(android.view.View view,
+                                         CustomViewCallback callback) {
+                if (customView != null) {
+                    // 已在全屏，先让新请求自己收回去。
+                    callback.onCustomViewHidden();
+                    return;
+                }
+                customView = view;
+                customViewCallback = callback;
+                // 全屏视图盖住整个窗口，WebView 先藏起来。
+                android.view.ViewGroup decor =
+                        (android.view.ViewGroup) getWindow().getDecorView();
+                decor.addView(customView, new android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+                webView.setVisibility(android.view.View.GONE);
+            }
+
+            @Override
+            public void onHideCustomView() {
+                hideCustomView();
+            }
+        });
+        webView.loadUrl(url);
+    }
+
+    /** 1.0.98：状态栏跟随系统深浅。浅色模式：底色 #F5F5F7（sing-box
+     *  浅灰）+ 深色图标（浅色状态栏外观），导航栏同色；深色模式：
+     *  什么都不做，保持系统默认。API 23 以下没有浅色状态栏功能，不设。
+     *  getInsetsController() 包 try/catch（照 UiHelper.setupEdgeToEdge
+     *  的做法）：取不到就退回旧写法，绝不闪退。 */
+    private void applyStatusBar() {
+        int nightMask = getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK;
+        if (nightMask == Configuration.UI_MODE_NIGHT_YES) return; // 深色：保持默认
+        getWindow().setStatusBarColor(0xFFF5F5F7);
+        getWindow().setNavigationBarColor(0xFFF5F5F7);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                WindowInsetsController controller = getWindow().getInsetsController();
+                if (controller != null) {
+                    controller.setSystemBarsAppearance(
+                            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
+                            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+                    return;
+                }
+            } catch (Exception e) {
+                // 取不到 controller：掉到底下的旧写法，绝不抛出去。
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        }
+    }
+
+    /** 退出视频全屏（onHideCustomView / 返回键 / onDestroy 三处共用）：
+     *  把全屏视图从窗口上拿掉，恢复 WebView，再通知网页全屏已关。 */
+    private void hideCustomView() {
+        if (customView == null) return;
+        android.view.ViewGroup parent = (android.view.ViewGroup) customView.getParent();
+        if (parent != null) parent.removeView(customView);
+        customView = null;
+        if (webView != null) webView.setVisibility(android.view.View.VISIBLE);
+        if (customViewCallback != null) {
+            customViewCallback.onCustomViewHidden();
+            customViewCallback = null;
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        // 切后台就停 JS 计时器，省电。
+        if (webView != null) {
+            webView.onPause();
+            webView.pauseTimers();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            webView.onResume();
+            webView.resumeTimers();
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        // 1.0.88：视频全屏时，返回先退全屏（恢复 WebView），再按一次才退面板。
+        if (customView != null) {
+            hideCustomView();
+            return;
+        }
+        // 1.0.85 起：返回就是退出并杀掉面板，不在 WebView 里后退。
+        finish();
+    }
+
+    @Override
+    protected void onDestroy() {
+        // 1.0.88：先把可能还挂着的视频全屏视图清掉，再销毁 WebView。
+        hideCustomView();
+        // WebView 占内存，关页面时立即彻底销毁，别留着漏。
+        if (webView != null) {
+            webView.stopLoading();
+            webView.onPause();
+            webView.pauseTimers();
+            ViewGroup parent = (ViewGroup) webView.getParent();
+            if (parent != null) parent.removeView(webView);
+            webView.destroy();
+            webView = null;
+        }
+        super.onDestroy();
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+}

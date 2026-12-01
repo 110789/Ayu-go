@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      注意：原生 android:Theme.Material.* 里没有 DayNight 父主题
+      （DayNight 是 AppCompat 才有的），所以深浅两套主题都在这里定义，
+      由 UiHelper.applyTheme() 在每个 Activity 打开前按系统深色模式二选一；
+      颜色值本身也分 values / values-night 两份，跟随系统走。
+      状态栏/导航栏透明与亮暗图标在代码里处理（setupEdgeToEdge）。
+    -->
+    <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@drawable/bg_gradient</item>
+        <item name="android:colorPrimary">@color/text_primary</item>
+        <item name="android:colorPrimaryDark">@color/text_primary</item>
+        <item name="android:colorAccent">@color/text_primary</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <style name="AppTheme.Light" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@drawable/bg_gradient</item>
+        <item name="android:colorPrimary">@color/text_primary</item>
+        <item name="android:colorPrimaryDark">@color/text_primary</item>
+        <item name="android:colorAccent">@color/text_primary</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <style name="AppTheme.Dark" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/bg_gradient</item>
+        <item name="android:colorPrimary">@color/text_primary</item>
+        <item name="android:colorPrimaryDark">@color/text_primary</item>
+        <item name="android:colorAccent">@color/text_primary</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

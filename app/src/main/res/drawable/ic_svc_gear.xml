@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 服务图标：齿轮（1.0.76 起） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:pathData="M12,12 m-3.2,0 a3.2,3.2 0 1,0 6.4,0 a3.2,3.2 0 1,0 -6.4,0" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:pathData="M12,2.8 v2.8 M12,18.4 v2.8 M2.8,12 h2.8 M18.4,12 h2.8 M5.2,5.2 l2,2 M16.8,16.8 l2,2 M18.8,5.2 l-2,2 M7.2,16.8 l-2,2" />
+</vector>

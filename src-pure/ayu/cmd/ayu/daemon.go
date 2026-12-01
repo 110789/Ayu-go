@@ -1,0 +1,1486 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"ayu/internal/store"
+)
+
+type procInfo struct {
+	PID   int    `json:"pid"`
+	Start string `json:"start"`
+	At    int64  `json:"at"`
+}
+
+type TaskState struct {
+	LastUnix int64  `json:"last_unix"`
+	Day      string `json:"day"`
+	HM       string `json:"hm"`
+	RC       int    `json:"rc"`
+	Running  bool   `json:"running"`
+	LogPath  string `json:"log_path,omitempty"`
+	// StartedUnix 是本次执行开始时间：LastUnix 是调度基线，手动执行
+	// 不更新它，不能再拿它算已运行秒数（G-P1-9）；RunningSec 改用它。
+	StartedUnix int64 `json:"started_unix,omitempty"`
+	// SchedDay 是上次**定时触发**的日期（手动 task.run 不更新它），
+	// 与展示用的 Day（上次任何一次执行）分开，免得手动跑一次就
+	// 吃掉当天那次定时触发。
+	SchedDay string `json:"sched_day,omitempty"`
+	// Interrupted 表示上次执行是被守护进程退出打断的，下次启动
+	// 应标为“上次未完成”而不是失败 RC 255。
+	Interrupted bool `json:"interrupted,omitempty"`
+}
+
+type stateFile struct {
+	BootID   string                 `json:"boot_id,omitempty"`
+	Desired  map[string]bool        `json:"desired,omitempty"`
+	Restarts map[string]restartInfo `json:"restarts,omitempty"`
+	Procs    map[string]procInfo    `json:"procs"`
+	Tasks    map[string]TaskState   `json:"tasks"`
+	// Alerts 是 GaveUp 跃迁时留下的持久告警（服务 ID → 时间+原因），
+	// 只靠 daemon.log 一行会被刷掉，state 里留着，status/report 能看到。
+	Alerts map[string]string `json:"alerts,omitempty"`
+}
+
+type restartInfo struct {
+	Count      int       `json:"count"`
+	NextTry    time.Time `json:"next_try"`
+	GaveUp     bool      `json:"gave_up"`
+	Pending    bool      `json:"pending"`
+	Starting   bool      `json:"starting"`
+	LastLaunch time.Time `json:"last_launch"`
+}
+
+type Daemon struct {
+	events *processEvents
+	paths  Paths
+	// 全局加锁顺序（写死，任何新代码都按这个顺序拿锁，绝不能反过来）：
+	// logMu → stMu → opMu → mu。mu 永远最后拿；拿着 mu 时绝不
+	// 再拿其他三把锁。saveState 先拿 stMu 再拿 mu；cmdSetStorage
+	// 提交时三把锁只做改名 + 指针切换，Marshal 与写盘都在持锁前
+	// 预写好临时文件，免得一次迁移冻住全部 IPC。
+	mu          sync.Mutex
+	stMu        sync.Mutex
+	opMu        sync.Mutex
+	cfg         Config
+	procs       map[string]procInfo
+	children    map[string]procInfo
+	discovered  map[string][]procInfo
+	desired     map[string]bool
+	bootDone    map[string]bool // bootSequence 已处理过的自启服务（成功或 3 次失败均算）
+	exits       map[string]string
+	rst         map[string]*restartInfo
+	tstate      map[string]TaskState
+	running     map[string]bool
+	supReq      bool
+	coldStart   bool
+	quit        context.CancelFunc
+	ctx         context.Context // runDaemon 的退出 ctx，tryRestart 的退避等待用它打断
+	opsWG       sync.WaitGroup  // 在途 startSvc/stopSvc/tryRestart/bootSequence/mainLoop：quit 时等它们收敛（有宽限）
+	opsMu       sync.Mutex      // 串行化 opsAdd 与“退出开始”标志（见 opsAdd）
+	opsQuitting bool            // 退出已开始：新的 start/stop/reload 直接拒绝，不再 Add
+	boot        time.Time
+	sysBoot     time.Time // 系统开机时间（/proc/stat btime），boot@ 任务的基线
+	wake        chan struct{}
+	lg          *log.Logger
+	logMu       sync.Mutex        // serializes logger file replacement, separate from cfg
+	alerts      map[string]string // GaveUp 持久告警：服务 ID → 时间+原因
+
+	lastState     []byte
+	lastStatePath string
+	logFile       *os.File
+	wakeErrLast   time.Time
+	eventsErr     string // 上一次进程退出监听失败的报错；只在变化时记日志
+	alarmErrLast  string // 上一次唤醒闹钟布防失败的报错；只在变化时记日志
+
+	// Test seams for the boot sequence; nil/zero in production.
+	bootStartFn   func(id string) (string, error)
+	bootRetryWait time.Duration
+}
+
+func newDaemon(p Paths) (*Daemon, error) {
+	// 定位文件缺失/损坏时先处理（备份优先恢复，恢复不了 fail-closed），
+	// 否则下面的 ensure() 会在 StorageDirStrict 上直接失败，守护进程起不来。
+	if err := recoverStorageLocator(p); err != nil {
+		return nil, err
+	}
+	if err := p.ensure(); err != nil {
+		return nil, err
+	}
+	// boot@ 任务的基线是系统开机时间，不是守护进程启动时间：
+	// 否则守护进程一重启，boot@ 任务就会再跑一次。
+	sysBoot := systemBootTime()
+	sysBootUnknown := sysBoot.IsZero()
+	if sysBootUnknown {
+		sysBoot = time.Now()
+	}
+	d := &Daemon{
+		paths:      p,
+		procs:      map[string]procInfo{},
+		children:   map[string]procInfo{},
+		discovered: map[string][]procInfo{},
+		desired:    map[string]bool{},
+		bootDone:   map[string]bool{},
+		exits:      map[string]string{},
+		rst:        map[string]*restartInfo{},
+		tstate:     map[string]TaskState{},
+		running:    map[string]bool{},
+		boot:       time.Now(),
+		sysBoot:    sysBoot,
+		wake:       make(chan struct{}, 1),
+		alerts:     map[string]string{},
+	}
+	d.lg = log.New(os.Stderr, "", log.LstdFlags)
+	if sysBootUnknown {
+		// 读不到 btime 时 sysBoot 已回退到守护进程启动时间：
+		// boot@ 退化成“守护进程启动 + 延迟”，每次重启都可能重跑，
+		// 记一笔明确日志，别静默。
+		d.lg.Printf("读不到系统开机时间（/proc/stat 无 btime），boot@ 任务以守护进程启动时间为基线")
+	}
+	if err := d.loadConfig(); err != nil {
+		return nil, err
+	}
+	c := d.snapshot()
+	// 日志是辅助、监督是主业：日志目录/文件打不开时降级为只打 stderr，
+	// 守护进程照常起来，不因日志问题拒绝启动。
+	if err := prepareLogRoot(p, c); err != nil {
+		d.lg.Printf("日志目录准备失败，仅写 stderr，守护进程照常启动: %v", err)
+	} else if f, err := openLogFile(filepath.Join(managerLogDir(p, c), "daemon.log")); err != nil {
+		d.lg.Printf("管理器日志打不开，仅写 stderr，守护进程照常启动: %v", err)
+	} else {
+		d.installManagerLog(f)
+	}
+	d.loadState()
+	// 只在非冷启动时认领外部进程：冷启动下 desired 为空，停机期间
+	// 用户手动起的同名应用会被误认领并纳入崩溃重启；管理器重启时
+	// desired 已从 state 恢复，已停的服务因 desired 已知而不会被认领。
+	if !d.coldStart {
+		d.adoptApps()
+	}
+	return d, nil
+}
+
+func (d *Daemon) loadConfig() error {
+	c, path, err := readConfigAtPaths(d.paths)
+	_, locErr := d.paths.StorageDirStrict()
+	if locErr != nil {
+		return locErr
+	}
+	if errors.Is(err, os.ErrNotExist) && path != "" {
+		// 配置文件缺失就重建默认配置，不论 storage 是否已设置：
+		// 用户删 ayu.json 想重置、或迁移后配置丢失，都不应卡在这里。
+		// 但定位文件明确指向一个空目录时 fail-closed：目录可能尚未
+		// 挂载，在里面新建一份空配置会把真实配置孤立（P0-4）。
+		if dir, derr := d.paths.StorageDirStrict(); derr == nil && dir != "" {
+			if entries, rerr := os.ReadDir(dir); rerr == nil && len(entries) == 0 {
+				return fmt.Errorf("存储目录 %s 为空，拒绝新建配置（定位文件 %s；目录可能尚未挂载或已被清空，请用 `storage set <旧目录>` 指回原目录）", dir, d.paths.StorageLocatorFile())
+			}
+		}
+		c = defaultConfig(d.paths)
+		if werr := store.WriteJSON(path, c); werr != nil {
+			return werr
+		}
+	} else if err != nil {
+		return fmt.Errorf("读取配置失败 %s（文件可能损坏，可备份后删除让它重新生成）: %w", path, err)
+	}
+	if convertLegacyCores(&c, path) {
+		if werr := store.WriteJSON(path, c); werr != nil {
+			return werr
+		}
+		fmt.Fprintf(os.Stderr, "已把旧核心登记转换为普通程序（启动参数保持不变）: %s\n", path)
+	}
+	d.clampConfigRanges(&c)
+	d.mu.Lock()
+	d.cfg = c
+	d.mu.Unlock()
+	return nil
+}
+
+// clampConfigRanges 把磁盘读入的数值字段钳制到 validTune 同款范围：
+// 磁盘配置绕过 svc.add/svc.tune 的校验，BackoffMaxSec 这类值乘上
+// time.Second 会回绕成负数、让退避/停止等待失效。超限按默认（0）处理并记日志。
+func (d *Daemon) clampConfigRanges(c *Config) {
+	if c.CheckSec < 10 || c.CheckSec > 3600 {
+		d.lg.Printf("配置后台检查间隔 %d 超出 10-3600 秒，按默认 60 秒处理", c.CheckSec)
+		c.CheckSec = 60
+	}
+	for i := range c.Services {
+		s := &c.Services[i]
+		if s.MaxRestarts < -1 || s.MaxRestarts > 1000 {
+			d.lg.Printf("服务 %s 的最大重启次数 %d 超出 -1-1000，按默认处理", s.ID, s.MaxRestarts)
+			s.MaxRestarts = 0
+		}
+		if s.BackoffMaxSec < 0 || s.BackoffMaxSec > 3600 {
+			d.lg.Printf("服务 %s 的退避上限 %d 超出 0-3600 秒，按默认处理", s.ID, s.BackoffMaxSec)
+			s.BackoffMaxSec = 0
+		}
+		if s.StableSec < 0 || s.StableSec > 3600 {
+			d.lg.Printf("服务 %s 的稳定判定 %d 超出 0-3600 秒，按默认处理", s.ID, s.StableSec)
+			s.StableSec = 0
+		}
+		if s.StopTimeoutSec < 0 || s.StopTimeoutSec > 300 {
+			d.lg.Printf("服务 %s 的停止等待 %d 超出 0-300 秒，按默认处理", s.ID, s.StopTimeoutSec)
+			s.StopTimeoutSec = 0
+		}
+		if s.StartDelaySec < 0 || s.StartDelaySec > 600 {
+			d.lg.Printf("服务 %s 的开机延迟 %d 超出 0-600 秒，按默认处理", s.ID, s.StartDelaySec)
+			s.StartDelaySec = 0
+		}
+		if s.Port < 0 || s.Port > 65535 {
+			d.lg.Printf("服务 %s 的端口 %d 超出 0-65535，按默认处理", s.ID, s.Port)
+			s.Port = 0
+		}
+	}
+	for i := range c.Tasks {
+		t := &c.Tasks[i]
+		if t.TimeoutSec < 0 || t.TimeoutSec > 86400 {
+			d.lg.Printf("任务 %s 的超时 %d 超出 0-86400 秒，按默认处理", t.ID, t.TimeoutSec)
+			t.TimeoutSec = 0
+		}
+	}
+}
+
+func (d *Daemon) mutate(fn func(c *Config) error) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.mutateLocked(fn)
+}
+
+// mutateLocked 是 mutate 的不加锁版：调用方须已持有 d.mu，供
+// cmdDelTask 把 running 检查、配置删除、tstate 删除做成原子段。
+func (d *Daemon) mutateLocked(fn func(c *Config) error) error {
+	c := cloneConfig(d.cfg)
+	if err := fn(&c); err != nil {
+		return err
+	}
+	path, err := d.paths.ConfigFileStrict()
+	if err != nil {
+		return err
+	}
+	if err := store.WriteJSON(path, c); err != nil {
+		return err
+	}
+	d.cfg = c
+	return nil
+}
+
+func (d *Daemon) snapshot() Config {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return cloneConfig(d.cfg)
+}
+
+// currentStateFile 从内存状态拼一份 stateFile。调用方须已持有 d.mu。
+func (d *Daemon) currentStateFile() stateFile {
+	st := stateFile{
+		BootID:   systemBootID(),
+		Procs:    map[string]procInfo{},
+		Tasks:    map[string]TaskState{},
+		Desired:  map[string]bool{},
+		Restarts: map[string]restartInfo{},
+		Alerts:   map[string]string{},
+	}
+	for k, v := range d.procs {
+		st.Procs[k] = v
+	}
+	for k, v := range d.tstate {
+		st.Tasks[k] = v
+	}
+	for k, v := range d.desired {
+		st.Desired[k] = v
+	}
+	for k, v := range d.rst {
+		st.Restarts[k] = *v
+	}
+	for k, v := range d.alerts {
+		st.Alerts[k] = v
+	}
+	return st
+}
+
+func (d *Daemon) saveState() {
+	d.stMu.Lock()
+	defer d.stMu.Unlock()
+	d.mu.Lock()
+	st := d.currentStateFile()
+	d.mu.Unlock()
+	path := d.paths.StateFile()
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		d.lg.Printf("保存状态失败: %v", err)
+		return
+	}
+	if path == d.lastStatePath && bytes.Equal(data, d.lastState) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+	}
+	if err := store.WriteBytes(path, data); err != nil {
+		d.lg.Printf("保存状态失败: %v", err)
+		return
+	}
+	d.lastState, d.lastStatePath = data, path
+}
+
+func (d *Daemon) loadState() {
+	var st stateFile
+	// state.json 损坏不再静默当空状态：记日志并改名备份，desired/任务
+	// 上次执行记录丢了也有据可查。
+	if err := store.ReadJSON(d.paths.StateFile(), &st); err != nil && !errors.Is(err, os.ErrNotExist) {
+		backup, rerr := quarantineFile(d.paths.StateFile())
+		if rerr == nil {
+			d.lg.Printf("运行状态文件已损坏 %s，已备份为 %s，按空状态启动", d.paths.StateFile(), backup)
+		} else {
+			d.lg.Printf("运行状态文件已损坏 %s，且无法备份为 %s: %v", d.paths.StateFile(), backup, rerr)
+		}
+		st = stateFile{}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	// 用系统启动标识区分两类情况：
+	// 1. 手机重启：BootID 变了 → 冷启动，只走开机自启，不恢复崩溃接管。
+	// 2. 管理器重启：BootID 相同 → 接管旧进程并恢复运行目标/重试预算。
+	// 读不到启动标识时宁可按冷启动处理（别把手机重启误判为管理器重启）。
+	bootID := systemBootID()
+	if bootID == "" {
+		d.coldStart = true
+		d.lg.Printf("无法读取系统启动标识，按冷启动处理")
+	} else {
+		// 无 state 文件（st.BootID==""）也是冷启动：首次启动时
+		// desired 为空，语义与注释“读不到按冷启动处理”一致。
+		d.coldStart = st.BootID == "" || st.BootID != bootID
+	}
+
+	// Procs 接管只在非冷启动时做：冷启动下旧 PID+starttime 碰撞
+	// （概率低）会把无关进程认成服务，且 desired 不应被接管带起来。
+	if !d.coldStart {
+		for id, pi := range st.Procs {
+			if procAlive(pi.PID, pi.Start) {
+				d.procs[id] = pi
+				d.desired[id] = true
+			}
+		}
+	}
+	if !d.coldStart {
+		for id, want := range st.Desired {
+			if d.cfg.service(id) != nil {
+				d.desired[id] = want
+			}
+		}
+		for id, saved := range st.Restarts {
+			if s := d.cfg.service(id); s != nil && d.desired[id] && s.Restart {
+				copy := saved
+				copy.Starting = false
+				d.rst[id] = &copy
+			}
+		}
+	}
+	if d.alerts == nil {
+		d.alerts = map[string]string{}
+	}
+	for id, msg := range st.Alerts {
+		// 只恢复配置里还存在的服务：已删服务重建同 ID 时不应
+		// 继承旧告警。
+		if d.cfg.service(id) == nil {
+			continue
+		}
+		d.alerts[id] = msg
+	}
+	for id, ts := range st.Tasks {
+		ts.Running = false
+		// RC==-1 的任务一律按“未完成”展示（lastText 已有 RC==-1 →
+		// "未完成"的分支）：不要把它折算成 255，否则一次守护进程
+		// 退出打断、或一次未完成的旧记录，看起来都像执行失败。
+		d.tstate[id] = ts
+	}
+	for _, t := range d.cfg.Tasks {
+		if _, found := d.tstate[t.ID]; found {
+			continue
+		}
+		if ts, ok := legacyTaskState(d.paths, t.ID); ok {
+			d.tstate[t.ID] = ts
+		}
+	}
+}
+
+func (d *Daemon) kick() {
+	select {
+	case d.wake <- struct{}{}:
+	default:
+	}
+}
+
+func runDaemon(p Paths) error {
+	// 先补 PATH：经 su/开机脚本拉起时没有 PREFIX，不补服务就找不到
+	// node 这类 Termux 里的命令（exit status 127）。
+	ensureBinPath()
+	listener, err := net.Listen("unix", p.Sock())
+	if err != nil {
+		return fmt.Errorf("已有管理实例或管理端口不可用，未启动服务: %w", err)
+	}
+	defer listener.Close()
+	if err := prepareStartupDirectory(p); err != nil {
+		return err
+	}
+	if err := p.ensure(); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(p.LockFile(), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return errors.New("守护进程已经在运行")
+	}
+	// 同一份配置只能有一个守护进程：直接跑 `Ayu-go daemon` 绕过了
+	// ensureDaemon 的去重，不同 Root 经定位文件指向同一份配置时
+	// 在这里再清一次（自己除外，当前进程的 cmdline 就是 daemon）。
+	if err := retireDuplicateDaemons(p, os.Getpid()); err != nil {
+		return err
+	}
+	_ = os.Remove(p.LegacySock())
+	d, err := newDaemon(p)
+	if err != nil {
+		// 启动失败不只打 stderr：写进默认管理器日志，App/用户在
+		// daemon.log 里能看到原因（此时 IPC 还没起来，读不到状态）。
+		appendStartupFailure(p, err)
+		return err
+	}
+	defer d.closeManagerLog()
+	// Upgrade known flat unified instances under the exclusive instance lock.
+	if cfg := d.snapshot(); cfg.StorageDir != "" && cfg.StorageLayout == "" {
+		if response := d.cmdSetStorage(Request{Cmd: "storage.set", Args: []string{cfg.StorageDir}}); !response.OK {
+			d.lg.Printf("保留原目录布局：%s", response.Msg)
+		}
+	}
+	// SIGHUP 直接忽略：经 Termux 手动跑时关掉终端不应杀死守护进程。
+	signal.Ignore(syscall.SIGHUP)
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer cancel()
+	d.quit = cancel
+	d.ctx = ctx
+	if err := rememberDirectory(p); err != nil {
+		d.lg.Printf("目录记录保存失败: %v", err)
+	}
+	// 唤醒锁探测必须在 mainLoop/bootSequence 启动之前做：探测走引用
+	// 计数的 acquire/release，若在任务执行期间探测、直接写
+	// wake_unlock，会把任务正持有的同名内核锁解掉。
+	d.lg.Printf("守护进程启动 pid=%d 配置=%s", os.Getpid(), p.ConfigFile())
+	if wakeLockSupported() {
+		d.lg.Printf("唤醒锁可用：任务执行期间将保持 CPU 唤醒")
+	} else {
+		d.lg.Printf("唤醒锁不可用（/sys/power/wake_lock 不可写）：息屏任务可能被系统再次挂起")
+	}
+	if fs := freezerState(); fs != "" {
+		d.lg.Printf("进程冻结状态: %s", fs)
+	}
+	d.opsWG.Add(1)
+	go func() {
+		defer d.opsWG.Done()
+		d.mainLoop(ctx)
+	}()
+	d.opsWG.Add(1)
+	go func() {
+		defer d.opsWG.Done()
+		d.bootSequence()
+	}()
+	err = d.serveListener(ctx, listener)
+	// 退出已开始：此后 dispatch 入口不再接新的 start/stop/reload，
+	// 在途的等下面两步收敛。标志必须在 waitInFlightOps 之前立起来：
+	// serveListener 返回后、Wait 开始前的窗口里，一个并发进来的
+	// start 仍可能往已归零的 WaitGroup 上 Add，直接 panic
+	//（虽被连接的 recover 接住，但操作丢失）；立了标志再 Wait，
+	// 通过检查的操作一定在 Wait 开始前完成了 Add。
+	d.stopAcceptingOps()
+	// quit 不保证任务完成：在途任务最多再等 10 秒，超时仍在跑的
+	// 记一笔“被守护退出打断”，下次启动标为“上次未完成”而不是 RC 255；
+	// 任务子进程是 Setsid 的，守护退出后它继续跑，但 finishTask 不会
+	// 再执行，下个触发点可能再起一份。
+	d.waitRunningTasks(10 * time.Second)
+	// 再等在途的启动/停止/重启与开机序列收敛（最多 10 秒）：不等的话
+	// os.Exit 会截断 startSvc/stopSvc 中间的登记与 saveState，服务
+	// 状态与实际进程脱节（重复拉起 / 停了又起）。超时则先 saveState
+	// 再退出，未完成的登记已尽量落盘。
+	d.waitInFlightOps(10 * time.Second)
+	d.saveState()
+	d.lg.Printf("守护进程退出（受管服务继续运行）")
+	return err
+}
+
+// waitRunningTasks 等在途任务跑完，最多等 grace；超时仍在跑的任务
+// 在状态里记 Interrupted（下次启动标“上次未完成”）。
+func (d *Daemon) waitRunningTasks(grace time.Duration) {
+	deadline := time.Now().Add(grace)
+	for {
+		d.mu.Lock()
+		n := len(d.running)
+		d.mu.Unlock()
+		if n == 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for id := range d.running {
+		if ts, ok := d.tstate[id]; ok {
+			ts.Running = false
+			ts.Interrupted = true
+			d.tstate[id] = ts
+			d.lg.Printf("任务 %s 被守护进程退出打断（上次未完成）", id)
+		}
+		delete(d.running, id)
+	}
+}
+
+// opsAdd 在在途操作计数里加一。退出已开始时拒绝（返回 false），
+// 调用方直接报错、不再 Add。Add 与“退出开始”标志的读写共用
+// opsMu 串行化：通过检查的操作一定在 Wait 开始前完成了 Add，
+// Wait 开始后不再有新的 Add，WaitGroup misuse panic 不可能发生。
+// mainLoop/bootSequence 启动时的两次 Add 在监听开始前做，不走这里。
+func (d *Daemon) opsAdd() bool {
+	d.opsMu.Lock()
+	defer d.opsMu.Unlock()
+	if d.opsQuitting {
+		return false
+	}
+	d.opsWG.Add(1)
+	return true
+}
+
+// stopAcceptingOps 标记退出已开始：此后 dispatch 入口的
+// start/stop/reload 不再接新操作。runDaemon 在 serveListener 返回
+// 后、等在途操作之前调它。
+func (d *Daemon) stopAcceptingOps() {
+	d.opsMu.Lock()
+	d.opsQuitting = true
+	d.opsMu.Unlock()
+}
+
+// waitInFlightOps 等在途的启动/停止/重启与开机序列完成，最多等 grace；
+// 超时只记一笔就返回，调用方随后 saveState 再退出。
+func (d *Daemon) waitInFlightOps(grace time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		d.opsWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(grace):
+		d.lg.Printf("退出等待超时：仍有进行中的启动/停止/重启操作未完成，已先保存状态再退出")
+	}
+}
+
+// appendStartupFailure 把启动失败的原因追加进默认管理器日志
+// （managerLogDir 的 daemon.log），不只打 stderr。
+func appendStartupFailure(p Paths, err error) {
+	path := filepath.Join(managerLogDir(p, Config{}), "daemon.log")
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	trimLog(path)
+	f, ferr := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if ferr != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "[%s] 守护进程启动失败: %v\n", time.Now().Format("2006-01-02 15:04:05"), err)
+}
+
+func (d *Daemon) serveListener(ctx context.Context, ln net.Listener) error {
+	defer ln.Close()
+	go func() {
+		<-ctx.Done()
+		ln.Close()
+	}()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if errors.Is(err, net.ErrClosed) {
+				return err
+			}
+			// 瞬时错误（fd 耗尽、信号中断等）不致命：记日志、
+			// 退避后继续 Accept，不让一次资源紧张杀死整个守护进程。
+			d.lg.Printf("接受连接失败（500ms 后重试）: %v", err)
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(500 * time.Millisecond):
+			}
+			continue
+		}
+		go d.handleConn(conn)
+	}
+}
+
+// connSlots 限制并发 IPC 连接数：每连接一个 goroutine、无上限时
+// 连接泄漏会耗尽 fd（再叠加 Accept 致命退出就是一次 fd 紧张杀死守护进程）。
+var connSlots = make(chan struct{}, 32)
+
+func (d *Daemon) handleConn(c net.Conn) {
+	select {
+	case connSlots <- struct{}{}:
+		defer func() { <-connSlots }()
+	default:
+		_ = json.NewEncoder(c).Encode(Response{Msg: "连接数已满，请稍后重试"})
+		c.Close()
+		return
+	}
+	defer func() {
+		// 任一连接的 panic 只记日志、不断整个守护进程。
+		if r := recover(); r != nil {
+			d.lg.Printf("处理连接时 panic（已恢复）: %v", r)
+		}
+	}()
+	defer c.Close()
+	if !peerAllowed(c) {
+		_ = json.NewEncoder(c).Encode(Response{Msg: "拒绝访问：只允许守护进程所属用户连接"})
+		return
+	}
+	_ = c.SetDeadline(time.Now().Add(15 * time.Minute))
+	sc := bufio.NewScanner(c)
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	enc := json.NewEncoder(c)
+	for sc.Scan() {
+		// deadline 按请求刷新：15 分钟从每次请求算起，不是从连接
+		// 建立时算起，长连接（如 TUI/桥复用）15 分钟后发请求不再超时失败。
+		_ = c.SetDeadline(time.Now().Add(15 * time.Minute))
+		var req Request
+		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
+			_ = enc.Encode(Response{Msg: "请求格式错误"})
+			continue
+		}
+		if err := enc.Encode(d.dispatch(req)); err != nil {
+			return
+		}
+	}
+	// 扫描出错：单行超过 1MB 上限才回“请求过大”，连接重置/超时
+	// 是另一回事，别一律误报。
+	if err := sc.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			_ = enc.Encode(Response{Msg: "请求过大，单行上限 1MB"})
+		} else {
+			_ = enc.Encode(Response{Msg: "读取请求失败: " + err.Error()})
+		}
+	}
+}
+
+func (d *Daemon) arg(r Request, i int) string {
+	if i < len(r.Args) {
+		return r.Args[i]
+	}
+	return ""
+}
+
+func (d *Daemon) dispatch(r Request) Response {
+	switch r.Cmd {
+	case "ping":
+		return okMsg("pong")
+	case "daemon.version":
+		return okMsg(version)
+	case "status":
+		return okData("", d.report())
+	case "start", "stop", "restart":
+		id := d.resolveID(d.arg(r, 0))
+		if id == "" {
+			return Response{Msg: "缺少服务标识"}
+		}
+		// startSvc/stopSvc 自己在改状态的那几行持 opMu，不再整段包住，
+		// 免得一次停止等 5 秒时堵住其他变更 IPC。
+		switch r.Cmd {
+		case "start":
+			// resetBackoff 只在启动成功后做：失败时服务仍是死的，
+			// 告警与重启计数不应被清掉。
+			msg, err := d.startSvc(id, true)
+			if err == nil {
+				d.resetBackoff(id)
+			}
+			return result(msg, err)
+		case "stop":
+			return result(d.stopSvc(id))
+		default:
+			// restart：停失败直接返回；启动失败时把 desired 恢复成
+			// 调用前的值（服务仍在跑就该继续被守护，别永久失守）。
+			d.mu.Lock()
+			prevDesired := d.desired[id]
+			d.mu.Unlock()
+			m1, err := d.stopSvc(id)
+			if err != nil {
+				return result(m1, err)
+			}
+			m2, err := d.startSvc(id, true)
+			if err != nil && prevDesired {
+				d.markDesired(id, true)
+			}
+			if err == nil {
+				d.resetBackoff(id)
+			}
+			return result(m1+"\n"+m2, err)
+		}
+	case "startall":
+		return okMsg(d.startAll())
+	case "stopall":
+		return okMsg(d.stopAll())
+	case "storage.set":
+		return d.cmdSetStorage(r)
+	case "logs.set":
+		return d.cmdSetLogRoot(r)
+	case "logs.service":
+		return d.cmdSetServiceLogDir(r)
+	case "svc.add":
+		return d.cmdAddProgram(r)
+	case "svc.del":
+		return d.cmdDelService(d.arg(r, 0))
+	case "svc.hide", "svc.show":
+		return d.cmdHide(d.arg(r, 0), r.Cmd == "svc.hide")
+	case "auto":
+		return d.cmdAuto(d.arg(r, 0), d.arg(r, 1) == "on")
+	case "task.add":
+		return d.cmdAddTask(r)
+	case "task.del":
+		return d.cmdDelTask(d.arg(r, 0))
+	case "task.on", "task.off":
+		return d.cmdTaskEnable(d.arg(r, 0), r.Cmd == "task.on")
+	case "task.run":
+		return d.cmdRunTask(d.arg(r, 0))
+	case "quit":
+		if d.quit != nil {
+			go func() {
+				time.Sleep(300 * time.Millisecond)
+				d.quit()
+			}()
+		}
+		// quit 不保证任务完成：在途任务最多再等 10 秒，超时将被打断，
+		// 下次启动标为“上次未完成”而不是失败。
+		return okMsg("守护进程即将退出（受管的服务继续运行；在途任务最多再等 10 秒，超时将被打断）")
+	case "svc.tune":
+		return d.cmdTune(r)
+	case "sched.check":
+		return d.cmdCheckEvery(r)
+	case "legacy.import":
+		err := d.mutate(func(c *Config) error {
+			importLegacy(d.paths, c, d.lg)
+			// 旧版配置同样绕过 svc.add/svc.tune 的校验：导入后按
+			// loadConfig 同款钳制一遍，超限记日志按默认处理。
+			d.clampConfigRanges(c)
+			return nil
+		})
+		if err != nil {
+			return result("", err)
+		}
+		d.mu.Lock()
+		for _, task := range d.cfg.Tasks {
+			if _, exists := d.tstate[task.ID]; !exists {
+				if state, ok := legacyTaskState(d.paths, task.ID); ok {
+					d.tstate[task.ID] = state
+				}
+			}
+		}
+		d.mu.Unlock()
+		d.saveState()
+		d.kick()
+		return okMsg("已按请求导入旧版配置（未自动启动服务）")
+	case "reload":
+		if err := d.reloadConfigFromDisk(); err != nil {
+			return Response{Msg: err.Error()}
+		}
+		d.kick()
+		return okMsg("已重新读取配置")
+	}
+	return Response{Msg: "未知命令: " + r.Cmd}
+}
+
+func (d *Daemon) reloadConfigFromDisk() error {
+	// 慢 I/O（读配置、建目录、写探测文件、开日志）先在锁外做完，
+	// 再持锁只做“换指针 + 对齐运行状态”，免得慢 I/O 堵住全部 IPC。
+	c, _, err := readConfigAtPaths(d.paths)
+	if err != nil {
+		return fmt.Errorf("读取配置失败: %w", err)
+	}
+	// 手改配置同样绕过 svc.add/svc.tune 的校验：与 loadConfig 同款，
+	// 写进内存前先钳制一遍，超限记日志按默认处理。
+	d.clampConfigRanges(&c)
+	if err := prepareLogRoot(d.paths, c); err != nil {
+		return err
+	}
+	f, err := openLogFile(filepath.Join(managerLogDir(d.paths, c), "daemon.log"))
+	if err != nil {
+		return err
+	}
+	// 手改配置删掉的服务：进程还在跑时不清理登记——program 类服务
+	// 的 pidsOf 只认登记 PID，清掉登记就判“未运行”，重建同 ID 会
+	// 重复拉起；登记保留，进程退出后 pidsOf 自然判停。
+	removedRunning := map[string]bool{}
+	for _, s := range d.snapshot().Services {
+		if c.service(s.ID) == nil && len(d.pidsOf(s)) > 0 {
+			removedRunning[s.ID] = true
+		}
+	}
+	d.logMu.Lock()
+	defer d.logMu.Unlock()
+	d.mu.Lock()
+	old := d.cfg
+	d.cfg = c
+	d.installManagerLog(f)
+	// 换配置的同时把运行状态对齐：磁盘上新增的 Auto=true 服务拉起来，
+	// 已不存在的服务清掉 desired/重试/进程残留。拉起不在锁里做，
+	// 免得 bootStartWithRetry 的等待堵住其他 IPC。
+	var addedAuto []string
+	oldIDs := map[string]bool{}
+	for _, s := range old.Services {
+		oldIDs[s.ID] = true
+	}
+	for _, s := range c.Services {
+		if s.Auto && !oldIDs[s.ID] {
+			addedAuto = append(addedAuto, s.ID)
+		}
+	}
+	newIDs := map[string]bool{}
+	for _, s := range c.Services {
+		newIDs[s.ID] = true
+	}
+	for id := range oldIDs {
+		if !newIDs[id] && !removedRunning[id] {
+			delete(d.desired, id)
+			delete(d.rst, id)
+			delete(d.procs, id)
+			delete(d.discovered, id)
+			delete(d.exits, id)
+		}
+	}
+	d.mu.Unlock()
+	for id := range removedRunning {
+		d.lg.Printf("配置已删除服务 %s，但其进程仍在运行，已保留进程登记（重建同 ID 不会重复拉起）", id)
+	}
+	for _, id := range addedAuto {
+		d.goBootStartWithRetry(id)
+	}
+	return nil
+}
+
+func (d *Daemon) cmdAddProgram(r Request) Response {
+	var s Service
+	if err := json.Unmarshal(r.Data, &s); err != nil {
+		return Response{Msg: "参数格式错误"}
+	}
+	// 请求里带了哪些字段（JSON 里出现了才算显式给出）：UPSERT 时
+	// 只改显式给出的字段，免得 CLI/TUI 用默认值把未改的字段静默重置。
+	var present map[string]json.RawMessage
+	_ = json.Unmarshal(r.Data, &present)
+	// kind 只在空/program/script 时才按扩展名推断：App 发的
+	// kind="app" 必须保留（app 是真有区别的行为：shell 启动 +
+	// Match 扫 cmdline 认活 + 慢启动特殊等待）。
+	switch s.Kind {
+	case "app":
+	case "", "program", "script":
+		if isScriptFile(s.Exe) {
+			s.Kind = "script"
+		} else {
+			s.Kind = "program"
+		}
+	default:
+		return Response{Msg: "不认识的服务类型: " + s.Kind}
+	}
+	// 先算合并后的值（旧服务 + 本次显式给出的字段），再按合并值校验：
+	// 新服务要求完整，编辑只校验这次给出的字段（没给的沿用旧值），
+	// 否则部分更新（只改 auto、只改 exe）会被没给的字段挡住。
+	merged := s
+	if oldSvc, hasOld := d.svcByID(s.ID); hasOld {
+		merged = oldSvc
+		applyServiceFields(&merged, s, present)
+	}
+	if merged.Port < 0 || merged.Port > 65535 {
+		return Response{Msg: "端口范围为 0-65535"}
+	}
+	if merged.URL != "" && !strings.HasPrefix(merged.URL, "http://") && !strings.HasPrefix(merged.URL, "https://") {
+		return Response{Msg: "网页地址需要 http:// 或 https://"}
+	}
+	if !validIcon(merged.Icon) {
+		return Response{Msg: "不认识的图标: " + merged.Icon}
+	}
+	if !validID(s.ID) {
+		return Response{Msg: "标识只能用小写字母、数字、- 和 _"}
+	}
+	if merged.Name == "" {
+		merged.Name = s.ID
+	}
+	// 字段级校验：Name 含 NUL 会让 notifyApp 的 exec 直接拒绝传参，
+	// 该服务的崩溃/恢复/放弃通知永久发不出去；Name 含换行污染日志行；
+	// Args/Env/StartCmd/StopCmd 不限量会把超大字段写进 ayu.json，
+	// 之后每次 report()/snapshot() 都深拷贝它们。
+	if hasControlRune(merged.Name) || len([]rune(merged.Name)) > 128 {
+		return Response{Msg: "服务名不能含控制字符、长度不超过 128 个字符"}
+	}
+	if err := checkStringList("启动参数", merged.Args, 128, 4096); err != nil {
+		return Response{Msg: err.Error()}
+	}
+	if err := checkStringList("环境变量", merged.Env, 128, 4096); err != nil {
+		return Response{Msg: err.Error()}
+	}
+	// 环境变量只做条数/长度校验不够：没 "=" 或键里带空白的条目进
+	// 了 childEnv 会被静默丢掉，服务拿到的环境与登记的不一致。
+	// 与 validTune（svc.tune）同一段 KEY=VALUE 校验。
+	for _, e := range merged.Env {
+		if err := checkEnvEntry(e); err != nil {
+			return Response{Msg: err.Error()}
+		}
+	}
+	if len([]rune(merged.StartCmd)) > 16384 {
+		return Response{Msg: "启动命令太长（不超过 16384 个字符）"}
+	}
+	if len([]rune(merged.StopCmd)) > 16384 {
+		return Response{Msg: "停止命令太长（不超过 16384 个字符）"}
+	}
+	if strings.Contains(merged.Match, "\x00") {
+		return Response{Msg: "Match 不能含 NUL 字符"}
+	}
+	if merged.Match != "" && strings.TrimSpace(merged.Match) == "" {
+		return Response{Msg: "Match 不能全是空白字符"}
+	}
+	if merged.Match != "" && len(merged.Match) < 3 {
+		return Response{Msg: "Match 太短（至少 3 个字符），太通用的串会误伤同名进程"}
+	}
+	if merged.Dir != "" && !filepath.IsAbs(merged.Dir) {
+		return Response{Msg: "工作目录要写绝对路径"}
+	}
+	if merged.StartCmd != "" {
+		// 填了启动命令就走 shell -c，不用程序路径：exe 只要求
+		// 是绝对路径或为空，不校验文件存在。
+		if merged.Exe != "" && !filepath.IsAbs(merged.Exe) {
+			return Response{Msg: "程序路径要写绝对路径"}
+		}
+	} else {
+		if !filepath.IsAbs(merged.Exe) {
+			return Response{Msg: "程序路径要写绝对路径"}
+		}
+		if fi, err := os.Stat(merged.Exe); err != nil || fi.IsDir() {
+			return Response{Msg: "找不到程序文件: " + merged.Exe}
+		}
+	}
+	// Dir 默认从 Exe 所在目录取：只在 Exe 真实存在时取，StartCmd 服务
+	// 填了不存在的 exe 时不拿它的父目录当工作目录（会报目录不存在）。
+	if merged.Dir == "" && merged.Exe != "" {
+		if fi, err := os.Stat(merged.Exe); err == nil && !fi.IsDir() {
+			merged.Dir = filepath.Dir(merged.Exe)
+		}
+	}
+	if merged.Dir != "" {
+		if fi, err := os.Stat(merged.Dir); err != nil || !fi.IsDir() {
+			return Response{Msg: "工作目录不存在: " + merged.Dir}
+		}
+	}
+	// 校验通过的合并值写回请求，供下面的 mutate 用（Dir 的默认值、
+	// Name 的默认值都在这里定）。
+	s = merged
+	err := d.mutate(func(c *Config) error {
+		if old := c.service(s.ID); old != nil {
+			if old.Kind != "program" && old.Kind != "script" && old.Kind != "app" {
+				return fmt.Errorf("标识 %s 已被其他类型服务占用", s.ID)
+			}
+			applyServiceFields(old, s, present)
+			return nil
+		}
+		// 新服务：没给的字段按 CLI 文档默认值补（restart/log 默认开），
+		// 已存在服务走上面的 UPSERT，不补默认值。
+		if _, ok := present["restart"]; !ok {
+			s.Restart = true
+		}
+		if _, ok := present["log"]; !ok {
+			s.Log = true
+		}
+		c.Services = append(c.Services, s)
+		return nil
+	})
+	return result("已保存 "+s.Name, err)
+}
+
+// applyServiceFields 把请求里显式给出的字段写到旧服务上，未给出的
+// 字段（调参、日志目录等）原样保留。App 每次发全量字段，所以 App
+// 的添加/编辑流程不受影响。
+func applyServiceFields(old *Service, s Service, present map[string]json.RawMessage) {
+	set := func(key string, fn func()) {
+		if _, ok := present[key]; ok {
+			fn()
+		}
+	}
+	set("name", func() { old.Name = s.Name })
+	set("kind", func() { old.Kind = s.Kind })
+	set("dir", func() { old.Dir = s.Dir })
+	set("exe", func() { old.Exe = s.Exe })
+	set("args", func() { old.Args = s.Args })
+	set("start_cmd", func() { old.StartCmd = s.StartCmd })
+	set("stop_cmd", func() { old.StopCmd = s.StopCmd })
+	set("icon", func() { old.Icon = s.Icon })
+	set("port", func() { old.Port = s.Port })
+	set("url", func() { old.URL = s.URL })
+	set("match", func() { old.Match = s.Match })
+	set("auto", func() { old.Auto = s.Auto })
+	set("restart", func() { old.Restart = s.Restart })
+	set("log", func() { old.Log = s.Log })
+	set("max_restarts", func() { old.MaxRestarts = s.MaxRestarts })
+	set("backoff_max_sec", func() { old.BackoffMaxSec = s.BackoffMaxSec })
+	set("stable_sec", func() { old.StableSec = s.StableSec })
+	set("stop_timeout_sec", func() { old.StopTimeoutSec = s.StopTimeoutSec })
+	set("stop_signal", func() { old.StopSignal = s.StopSignal })
+	set("start_delay_sec", func() { old.StartDelaySec = s.StartDelaySec })
+	set("env", func() { old.Env = s.Env })
+	// log_dir 只走 logs.service 改，不在这里动。
+}
+
+func (d *Daemon) cmdDelService(id string) Response {
+	s, found := d.svcByID(id)
+	if !found {
+		return Response{Msg: "没有这个服务: " + id}
+	}
+	if m, err := d.stopSvc(id); err != nil {
+		return result(m, err)
+	}
+	err := d.mutate(func(c *Config) error {
+		out := c.Services[:0]
+		for _, x := range c.Services {
+			if x.ID != id {
+				out = append(out, x)
+			}
+		}
+		c.Services = out
+		return nil
+	})
+	d.mu.Lock()
+	delete(d.procs, id)
+	delete(d.desired, id)
+	delete(d.rst, id)
+	// 告警/退出记录/发现缓存也清掉：删了重建同 ID 服务不应继承旧的。
+	delete(d.alerts, id)
+	delete(d.exits, id)
+	delete(d.discovered, id)
+	d.mu.Unlock()
+	d.saveState()
+	return result("已删除 "+s.Name+"（文件没有动）", err)
+}
+
+func (d *Daemon) cmdHide(id string, hide bool) Response {
+	s, found := d.svcByID(id)
+	if !found {
+		return Response{Msg: "没有这个服务: " + id}
+	}
+	if hide {
+		if m, err := d.stopSvc(id); err != nil {
+			return result(m, err)
+		}
+	}
+	err := d.mutate(func(c *Config) error {
+		if x := c.service(id); x != nil {
+			x.Hidden = hide
+			if hide {
+				x.Auto = false
+			}
+		}
+		return nil
+	})
+	if hide {
+		return result("已从面板移除 "+s.Name+"（文件没有动，可恢复）", err)
+	}
+	return result("已恢复 "+s.Name+"（开机自启默认关闭）", err)
+}
+
+func (d *Daemon) cmdAuto(id string, on bool) Response {
+	err := d.mutate(func(c *Config) error {
+		x := c.service(id)
+		if x == nil {
+			return fmt.Errorf("没有这个服务: %s", id)
+		}
+		x.Auto = on
+		return nil
+	})
+	if on {
+		return result("已设为开机自启: "+id, err)
+	}
+	return result("已设为开机不自启: "+id, err)
+}
+
+func hasControlRune(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
+}
+
+// checkStringList 限条数与单条长度。
+func checkStringList(label string, list []string, maxItems, maxLen int) error {
+	if len(list) > maxItems {
+		return fmt.Errorf("%s条数太多（不超过 %d 条）", label, maxItems)
+	}
+	for _, s := range list {
+		if len([]rune(s)) > maxLen {
+			return fmt.Errorf("%s单条太长（不超过 %d 个字符）", label, maxLen)
+		}
+	}
+	return nil
+}
+
+func validTune(t Tune) error {
+	// 只校验非 nil 字段：nil 是“没给”，不是 0。
+	if t.MaxRestarts != nil && (*t.MaxRestarts < -1 || *t.MaxRestarts > 1000) {
+		return errors.New("最大重启次数只能是 -1（不限）或 0-1000（0 表示默认 8 次）")
+	}
+	if t.BackoffMaxSec != nil && (*t.BackoffMaxSec < 0 || *t.BackoffMaxSec > 3600) {
+		return errors.New("退避上限只能是 0-3600 秒（0 表示默认 60 秒）")
+	}
+	if t.StableSec != nil && (*t.StableSec < 0 || *t.StableSec > 3600) {
+		return errors.New("稳定判定只能是 0-3600 秒（0 表示默认 30 秒）")
+	}
+	if t.StopTimeoutSec != nil && (*t.StopTimeoutSec < 0 || *t.StopTimeoutSec > 300) {
+		return errors.New("停止等待只能是 0-300 秒（0 表示默认 5 秒）")
+	}
+	if t.StartDelaySec != nil && (*t.StartDelaySec < 0 || *t.StartDelaySec > 600) {
+		return errors.New("开机延迟只能是 0-600 秒")
+	}
+	if t.StopSignal != nil {
+		switch strings.ToUpper(*t.StopSignal) {
+		case "", "TERM", "INT", "HUP", "QUIT":
+		default:
+			return errors.New("停止信号只能是 TERM、INT、HUP、QUIT")
+		}
+	}
+	if t.Env != nil {
+		for _, e := range *t.Env {
+			if err := checkEnvEntry(e); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkEnvEntry 是环境变量 KEY=VALUE 的同一段校验，svc.add 与
+// svc.tune 共用：没 "="、键为空、键里带空白都拒绝。
+func checkEnvEntry(e string) error {
+	k, _, ok := strings.Cut(e, "=")
+	if !ok || k == "" || strings.ContainsAny(k, " \t") {
+		return fmt.Errorf("环境变量要写成 KEY=VALUE: %q", e)
+	}
+	return nil
+}
+
+func (d *Daemon) cmdTune(r Request) Response {
+	id := d.arg(r, 0)
+	var t Tune
+	if err := json.Unmarshal(r.Data, &t); err != nil {
+		return Response{Msg: "参数格式错误"}
+	}
+	if err := validTune(t); err != nil {
+		return Response{Msg: err.Error()}
+	}
+	found := false
+	previous, existed := d.svcByID(id)
+	if !existed {
+		return Response{Msg: "没有这个服务: " + id}
+	}
+	err := d.mutate(func(c *Config) error {
+		s := c.service(id)
+		if s == nil {
+			return nil
+		}
+		found = true
+		// 只应用非 nil 字段：缺字段的 JSON 不再把其余项重置为默认。
+		if t.Restart != nil {
+			s.Restart = *t.Restart
+		}
+		if t.MaxRestarts != nil {
+			s.MaxRestarts = *t.MaxRestarts
+		}
+		if t.BackoffMaxSec != nil {
+			s.BackoffMaxSec = *t.BackoffMaxSec
+		}
+		if t.StableSec != nil {
+			s.StableSec = *t.StableSec
+		}
+		if t.StopTimeoutSec != nil {
+			s.StopTimeoutSec = *t.StopTimeoutSec
+		}
+		if t.StopSignal != nil {
+			s.StopSignal = strings.ToUpper(*t.StopSignal)
+		}
+		if t.StartDelaySec != nil {
+			s.StartDelaySec = *t.StartDelaySec
+		}
+		if t.Env != nil {
+			s.Env = *t.Env
+		}
+		return nil
+	})
+	if err != nil {
+		return Response{Msg: err.Error()}
+	}
+	if !found {
+		return Response{Msg: "没有这个服务: " + id}
+	}
+	// Enabling the guard on an already running service also repairs stale run
+	// intent without implicitly starting a manually stopped service.
+	runningNow := false
+	if current, ok := d.svcByID(id); ok {
+		runningNow = len(d.pidsOf(current)) > 0
+	}
+	// 没给 Restart 时按旧值算：局部更新不应改变守护开关的语义。
+	effectiveRestart := previous.Restart
+	if t.Restart != nil {
+		effectiveRestart = *t.Restart
+	}
+	// 只改 desired/rst 的这几行持 opMu：mutate（fsync 写盘）与 pidsOf
+	//（app 全机扫描）不再堵住 start/stop。
+	d.opMu.Lock()
+	d.mu.Lock()
+	if effectiveRestart && runningNow {
+		d.desired[id] = true
+	}
+	if !effectiveRestart || !previous.Restart {
+		delete(d.rst, id)
+		if !effectiveRestart {
+			delete(d.alerts, id)
+		}
+	} else if ri := d.rst[id]; ri != nil {
+		current := d.cfg.service(id)
+		if ri.GaveUp && ri.Count < current.maxRestarts() {
+			ri.GaveUp = false
+			ri.Pending = true
+			ri.NextTry = time.Now()
+			delete(d.alerts, id)
+		}
+		if limit := time.Now().Add(current.backoffMax()); ri.NextTry.After(limit) {
+			ri.NextTry = limit
+		}
+	}
+	d.supReq = true
+	d.mu.Unlock()
+	d.opMu.Unlock()
+	d.saveState()
+	d.kick()
+	return okMsg("守护设置已保存并生效；环境变量在服务下次启动时生效")
+}
+
+func (d *Daemon) cmdCheckEvery(r Request) Response {
+	arg := d.arg(r, 0)
+	if arg == "" {
+		return okMsg(fmt.Sprintf("后台检查间隔 %d 秒", int(d.checkInterval().Seconds())))
+	}
+	n, err := strconv.Atoi(arg)
+	if err != nil || n < 10 || n > 3600 {
+		return Response{Msg: "后台检查间隔只能是 10-3600 秒"}
+	}
+	merr := d.mutate(func(c *Config) error {
+		c.CheckSec = n
+		return nil
+	})
+	d.kick()
+	return result(fmt.Sprintf("后台检查间隔已设为 %d 秒（任务仍然是到点就执行，这只是兜底校对的最长间隔）", n), merr)
+}
+
+// mainLoop 是 runMainLoop 的外壳：panic 后带退避重进，不让一次偶发
+// panic（如 /proc 解析越界）把监督与调度静默全停；退避从 1 秒指数
+// 涨到 30 秒封顶，避免热循环。ctx 取消时正常退出，不再重进。
+func (d *Daemon) mainLoop(ctx context.Context) {
+	backoff := time.Second
+	for {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					d.lg.Printf("主循环 panic（已恢复，%s 后重进）: %v", backoff, r)
+				}
+			}()
+			d.runMainLoop(ctx)
+		}()
+		if ctx.Err() != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		if backoff < 30*time.Second {
+			backoff *= 2
+			if backoff > 30*time.Second {
+				backoff = 30 * time.Second
+			}
+		}
+	}
+}
+
+// Follow the original event-driven scheduler: Wait exits, pidfd notifications,
+// restart deadlines and task deadlines wake a single loop. No one-second scan.
+func (d *Daemon) runMainLoop(ctx context.Context) {
+	events, err := newProcessEvents(d.requestSupervision)
+	d.mu.Lock()
+	d.events = events
+	d.mu.Unlock()
+	defer func() { d.mu.Lock(); d.events = nil; d.mu.Unlock() }()
+	if err != nil {
+		d.lg.Printf("退出事件监听不可用，沿用检查间隔兜底: %v", err)
+	} else {
+		defer events.close()
+	}
+	alarm, alarmErr := newWakeAlarm(d.onWakeAlarm)
+	if alarmErr != nil {
+		d.lg.Printf("定时任务在息屏时可能延迟到下次亮屏: %v", alarmErr)
+	} else {
+		d.lg.Printf("%s", alarm.describe())
+		defer alarm.close()
+	}
+	nextSup := time.Now()
+	for {
+		now := time.Now()
+		d.mu.Lock()
+		req := d.supReq
+		d.supReq = false
+		d.mu.Unlock()
+		if req || !now.Before(nextSup) {
+			retry := d.superviseOnce()
+			d.refreshProcessEvents(events)
+			nextSup = d.nextSupervision(retry)
+		}
+		next, taskNext := d.schedStep(now)
+		if alarm != nil {
+			// Wake the device for the next task only. Supervision and
+			// restart retries deliberately stay off the alarm: the
+			// services they watch are frozen while suspended anyway.
+			// 布防失败要记一次（只在报错变化时记），不能悄悄吞掉：
+			// 否则任务到点不唤醒、无从排查。
+			var armErr error
+			if taskNext.IsZero() {
+				armErr = alarm.arm(0)
+			} else {
+				armErr = alarm.arm(time.Until(taskNext))
+			}
+			if armErr != nil {
+				msg := armErr.Error()
+				d.mu.Lock()
+				changed := d.alarmErrLast != msg
+				d.alarmErrLast = msg
+				d.mu.Unlock()
+				if changed {
+					d.lg.Printf("唤醒闹钟布防失败: %v", armErr)
+				}
+			} else {
+				d.mu.Lock()
+				d.alarmErrLast = ""
+				d.mu.Unlock()
+			}
+		}
+		if nextSup.Before(next) {
+			next = nextSup
+		}
+		wait := time.Until(next)
+		if wait < 200*time.Millisecond {
+			wait = 200 * time.Millisecond
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-d.wake:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+}
+
+func (d *Daemon) report() Report {
+	cfg := d.snapshot()
+	rep := Report{Version: version, StorageLayout: cfg.StorageLayout, RuntimeDir: filepath.Dir(d.paths.StateFile()), StorageDir: cfg.StorageDir, ConfigPath: d.paths.ConfigFile(), Root: d.paths.Root, LogDir: cfg.LogDir, LogRoot: effectiveLogRoot(d.paths, cfg), CheckSec: int(cfg.checkEvery().Seconds())}
+	// 守护进程自身的 PID 与常驻内存（1.0.73 起，顶栏副标题要显示它；读不到就留 0）。
+	rep.DaemonPid = os.Getpid()
+	if rss, ok := readProcRSS(os.Getpid()); ok {
+		rep.DaemonMemKB = rss
+	}
+	// ids 与文案一次持锁取完：两段加锁中间被删会追加空字符串。
+	d.mu.Lock()
+	ids := make([]string, 0, len(d.alerts))
+	for id := range d.alerts {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		rep.Alerts = append(rep.Alerts, d.alerts[id])
+	}
+	d.mu.Unlock()
+	for _, s := range cfg.Services {
+		st := SvcStatus{
+			ID: s.ID, Name: s.Name, Kind: s.Kind, Dir: s.Dir, Exe: s.Exe, Args: quoteArgs(s.Args),
+			StartCmd: s.StartCmd, StopCmd: s.StopCmd, Icon: s.Icon,
+			LogDir: s.LogDir, LogPath: serviceLogPath(d.paths, cfg, s),
+			URL: s.URL, Match: s.Match,
+			Port: s.Port, Auto: s.Auto, Hidden: s.Hidden, Restart: s.Restart, Log: s.Log,
+			MaxRestarts: s.MaxRestarts, BackoffMaxSec: s.BackoffMaxSec, StableSec: s.StableSec, StopTimeoutSec: s.StopTimeoutSec,
+			StopSignal: s.StopSignal, StartDelaySec: s.StartDelaySec, Env: s.Env,
+		}
+		pids := d.pidsOf(s)
+		st.Running = len(pids) > 0
+		st.PIDs = pids
+		if st.Running {
+			// app 多进程时 pids 顺序是 /proc 遍历顺序：取多个 PID 里
+			// 最大的运行时长（最早启动的进程），免得显示跳变。
+			var up time.Duration
+			for _, pid := range pids {
+				if u := procUptime(pid); u > up {
+					up = u
+				}
+			}
+			st.Uptime = int64(up.Seconds())
+			st.PortUp = s.Port > 0 && portUp(s.Port)
+			st.MemKB = d.memFor(s, d.servicePIDsFrom(s, pids))
+		}
+		d.mu.Lock()
+		st.Desired = d.desired[s.ID]
+		if ri := d.rst[s.ID]; ri != nil {
+			st.Restarts = ri.Count
+			st.GaveUp = ri.GaveUp
+			st.Restarting = ri.Starting
+			if ri.Pending && !ri.NextTry.IsZero() {
+				st.NextRetry = ri.NextTry.Unix()
+			}
+		}
+		if s.Kind != "app" {
+			st.LastExit = d.exits[s.ID]
+		}
+		events := d.events
+		child, ownChild := d.children[s.ID]
+		pi, tracked := d.procs[s.ID]
+		d.mu.Unlock()
+		if !s.Restart {
+			st.GuardMode = "未启用"
+		} else if st.Running {
+			if ownChild && tracked && sameProcess(child, pi) {
+				st.GuardMode = "退出通知（Wait）"
+			} else if events != nil {
+				st.GuardMode = events.mode(s.ID, int(cfg.checkEvery().Seconds()))
+			} else {
+				st.GuardMode = fmt.Sprintf("间隔兜底（%d 秒）", int(cfg.checkEvery().Seconds()))
+			}
+		} else {
+			st.GuardMode = "待启动"
+		}
+		rep.Services = append(rep.Services, st)
+	}
+	for _, t := range cfg.Tasks {
+		rep.Tasks = append(rep.Tasks, d.taskStatus(t))
+	}
+	return rep
+}

@@ -8,6 +8,11 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.util.Log;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 通知接收器（1.0.80 起）：守护进程发通知不再走 `cmd notification post`。
@@ -21,10 +26,26 @@ import android.os.Build;
  * NotificationManager 发——这才是正经的 Ayu-go 通知：带 App 的名字
  * 和机器人图标（系统按发通知的 App 显示），点一下能打开 App。
  *
- * 守护进程发广播的命令（root）：
+ * 守护进程发广播的命令（root，1.0.109 起带 token）：
  *   am broadcast -n com.ayugo.manager/.NotifyReceiver
  *     -a com.ayugo.manager.NOTIFY
  *     --es tag <tag> --es title <标题> --es body <内容>
+ *     --es token <token>
+ *
+ * 通知鉴权（1.0.109 起，audit #4 J-P1-2 的长期修法）：广播必须带
+ * 守护进程的 token，接收器先对 token，对不上就丢掉——别的 App
+ * 再也不能伪造通知。token 是守护进程第一次发通知时在二进制旁
+ * 生成的随机串（<二进制>.notify-token，0600、root 写）；旧版守护
+ * 进程（2.1.22）发广播不带 token，升级后它发的那几条会被丢掉，
+ * 直到新守护进程接管——这个窗口认了。
+ *
+ * 1.0.110（A6-P1-3）：token 跟着守护进程的二进制走，二进制有三处
+ * 固定家——App 私有目录、su 拷贝兜底 /data/local/tmp/ayu-go-app、
+ * 开机自启 MainActivity.BOOT_BIN（/data/local/tmp/Ayu-go），外加
+ * ps 反查正在跑的守护进程的二进制位置（Termux 手动拉起的也在内）。
+ * 广播的 token 对上其中任何一个已知 token 即接受（多实例各有自己
+ * 的 token）。丢弃时只记一笔原因日志（没带 token / 读不到存着的
+ * token / token 对不上），绝不记 token 值。
  *
  * 显式广播（-n 指到这个接收器），App 没在前台也能收到；系统会在
  * 需要时把 App 进程拉起来再投递。接收器要在 AndroidManifest 里
@@ -32,6 +53,12 @@ import android.os.Build;
  */
 public class NotifyReceiver extends BroadcastReceiver {
     public static final String ACTION_NOTIFY = "com.ayugo.manager.NOTIFY";
+    private static final String TAG = "AyuNotify";
+    private static final String TOKEN_EXTRA = "token";
+    private static final String TOKEN_FILE = "Ayu-go.notify-token";
+    /** su 拷贝兜底的二进制位置（见 DaemonManager.TMP_BIN）：守护进程
+     * 跑在那里时 token 文件也在那里。 */
+    private static final String TMP_TOKEN_PATH = "/data/local/tmp/ayu-go-app/Ayu-go.notify-token";
     // 渠道改名（1.0.82 起）：旧的 ayu_notify 渠道在 dumpsys 里带
     // mDisableNotifChannelReasonCode=29，通知只进队不发出
     //（numEnqueuedByApp=1、numPostedByApp=0），疑似被 ColorOS  disable
@@ -47,7 +74,38 @@ public class NotifyReceiver extends BroadcastReceiver {
         String body = intent.getStringExtra("body");
         if (tag == null || tag.isEmpty() || title == null || title.isEmpty()) return;
         if (body == null) body = "";
+        // 通知鉴权（1.0.109 起）：广播没带 token 直接丢掉，只记一笔
+        // 原因日志，不记 token 值。
+        String token = intent.getStringExtra(TOKEN_EXTRA);
+        if (token == null || token.isEmpty()) {
+            Log.w(TAG, "丢弃通知：广播没带 token");
+            return;
+        }
+        // A6-P2-1：token 对比要跑 su（最坏一次挂起的 su 堵约 10 秒，
+        // 两路就是约 20 秒），绝不能堵广播主线程。goAsync 后挪到
+        // 后台线程做，完事调 pendingResult.finish()。
+        final BroadcastReceiver.PendingResult pending = goAsync();
+        final Context appCtx = context.getApplicationContext();
+        final String finalBody = body;
+        new Thread(() -> {
+            try {
+                List<String> expected = readStoredTokens(appCtx);
+                if (expected.isEmpty()) {
+                    Log.w(TAG, "丢弃通知：读不到存着的 token");
+                    return;
+                }
+                if (!expected.contains(token)) {
+                    Log.w(TAG, "丢弃通知：token 对不上");
+                    return;
+                }
+                postNotification(appCtx, tag, title, finalBody);
+            } finally {
+                pending.finish();
+            }
+        }).start();
+    }
 
+    private static void postNotification(Context context, String tag, String title, String body) {
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
 
@@ -80,5 +138,66 @@ public class NotifyReceiver extends BroadcastReceiver {
                 .setAutoCancel(true);
         // 同一个 tag 用同一个 id 发，新的会原地替换旧的，不会刷出多条。
         nm.notify(tag, 0, b.build());
+    }
+
+    /** 读存着的通知 token（A6-P1-3）：token 文件是 root 写的 0600，App 自己读不到，
+     * 用 su cat 读（.last-dir 也是这么读的，见 DaemonManager.resolveDaemonRoot）。
+     * 三处固定路径——私有目录、/data/local/tmp 兜底、开机自启 BOOT_BIN
+     * （直接引用 MainActivity.BOOT_BIN 常量，不再写死第三个字面量）——
+     * 外加 ps 反查正在跑的守护进程的二进制位置（DaemonManager 已有找
+     * 二进制的逻辑，复用它拼出 <bin>.notify-token，Termux 手动拉起的
+     * 守护进程也在内；以后二进制再多一个家也不用改接收器）。
+     *
+     * 1.0.111：不能一次 cat 全读——cat 只要有一个文件不存在就
+     * 以 1 退出，runSuRaw 见非零退出就把全部输出都丢掉（返回
+     * null）；真机上通常只有一个 token 文件存在，另外两处固定
+     * 路径是缺的，合起来 cat 永远 exit 1，通知就全被丢掉。
+     * 所以逐个文件 cat，各自 `2>/dev/null; echo;`，最后补一个
+     * `true` 兜底，保证 shell 恒 exit 0，仍是一次 su 调用。
+     * echo 还负责分隔：token 文件里没有结尾换行（Go 只写 32
+     * 个十六进制字符），两个 token 存在时会粘成一行，32 位
+     * 校验就把两个都拒了；每 cat 一个就 echo 一次，保证一
+     * token 一行。返回全部已知 token；多实例各有自己的 token，
+     * 广播的 token 对上其中任何一个即接受。读不到返回空列表，
+     * 调用方丢掉这条广播。 */
+    private static List<String> readStoredTokens(Context context) {
+        List<String> paths = new ArrayList<>();
+        paths.add(new File(context.getFilesDir(), TOKEN_FILE).getAbsolutePath());
+        paths.add(TMP_TOKEN_PATH);
+        paths.add(MainActivity.BOOT_BIN + ".notify-token");
+        for (DaemonManager.DaemonProc d : DaemonManager.findAllDaemonProcs()) {
+            if (d.bin != null && !d.bin.isEmpty()) {
+                String p = d.bin + ".notify-token";
+                if (!paths.contains(p)) paths.add(p);
+            }
+        }
+        StringBuilder cmd = new StringBuilder();
+        for (String p : paths) {
+            cmd.append("cat ").append(DaemonManager.shellQuote(p))
+                    .append(" 2>/dev/null; echo; ");
+        }
+        cmd.append("true");
+        String out = DaemonManager.runSu(cmd.toString(), 5);
+        List<String> tokens = new ArrayList<>();
+        if (out == null) return tokens;
+        // A6-P2-2：按行扫，只取符合 32 位小写十六进制的那一行当 token
+        // （与 Go 的 validNotifyToken 同一规则）——cat 输出里混进 su
+        // 的一行警告/横幅（stderr 已合并进 stdout）也不怕；取不到
+        // 就没有 token，调用方丢掉这条广播。
+        for (String line : out.split("\n")) {
+            String t = line.trim();
+            if (isNotifyToken(t) && !tokens.contains(t)) tokens.add(t);
+        }
+        return tokens;
+    }
+
+    /** 32 位小写十六进制（与 Go 的 validNotifyToken 同一规则）。 */
+    private static boolean isNotifyToken(String s) {
+        if (s == null || s.length() != 32) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        }
+        return true;
     }
 }

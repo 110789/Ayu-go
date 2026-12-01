@@ -113,12 +113,20 @@ public final class SvcIcon {
         }
     }
 
-    /** 首字母：服务名第一个字母，大写。 */
+    /** 首字符大写：用 codePointAt 取完整码点（A6-P2-8：emoji 开头的名字
+     * 用 charAt(0) 只取到高代理项，画出来是孤 surrogate）。空串返回 ""。 */
+    public static String firstUpper(String n) {
+        if (n == null || n.isEmpty()) return "";
+        int cp = n.codePointAt(0);
+        return new String(Character.toChars(Character.toUpperCase(cp)));
+    }
+
+    /** 首字母：服务名第一个字符，大写。 */
     public static String letter(Models.Svc s) {
         String n = s.name == null ? "" : s.name.trim();
         if (n.isEmpty()) n = s.id == null ? "" : s.id.trim();
         if (n.isEmpty()) return "?";
-        return String.valueOf(Character.toUpperCase(n.charAt(0)));
+        return firstUpper(n);
     }
 
     /** 首字母的底色：按名字哈希在六组主色里轮着取，同一个服务每次都是一种颜色。 */

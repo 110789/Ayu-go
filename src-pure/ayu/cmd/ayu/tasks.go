@@ -312,7 +312,7 @@ func (d *Daemon) execTask(t Task, notifyOnFail bool) (rc int, out string) {
 
 	cmd := exec.Command(taskShell(), "-c", cmdline)
 	cmd.Dir = taskWorkingDirectory(cmdline, t.Dir, d.paths.Root)
-	cmd.Env = taskExecutionEnv(cmdline, cmd.Dir)
+	cmd.Env = taskExecutionEnv(cmdline, cmd.Dir, d.paths.Root)
 	if !usableTaskHome(os.Getenv("HOME")) {
 		for _, entry := range cmd.Env {
 			if strings.HasPrefix(entry, "HOME=") {

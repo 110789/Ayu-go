@@ -109,7 +109,7 @@ public class AddServiceActivity extends Activity {
                 if (letterBtnText != null) {
                     String n = s.toString().trim();
                     letterBtnText.setText(n.isEmpty() ? "A"
-                            : String.valueOf(Character.toUpperCase(n.charAt(0))));
+                            : SvcIcon.firstUpper(n));
                 }
                 // J5-P2-11：打字只刷首字母按钮一个（字已在上面改，底色按名字
                 // 哈希算，见 refreshLetterButton），不再每敲一字重建 39 个
@@ -252,7 +252,7 @@ public class AddServiceActivity extends Activity {
             if ("letter".equals(icon)) {
                 TextView tv = new TextView(this);
                 String n = etName.getText().toString().trim();
-                tv.setText(n.isEmpty() ? "A" : String.valueOf(Character.toUpperCase(n.charAt(0))));
+                tv.setText(n.isEmpty() ? "A" : SvcIcon.firstUpper(n));
                 tv.setTextSize(20);
                 tv.setTypeface(null, android.graphics.Typeface.BOLD);
                 tv.setTextColor(0xffffffff);

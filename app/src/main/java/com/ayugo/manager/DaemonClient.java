@@ -30,10 +30,6 @@ public class DaemonClient {
         this.root = root;
     }
 
-    public JSONObject call(JSONObject req) throws Exception {
-        return call(req, 15);
-    }
-
     public JSONObject call(JSONObject req, int timeoutSec) throws Exception {
         if (bin == null || bin.isEmpty()) throw new Exception("内嵌的 Ayu-go 二进制不可用");
         if (root == null || root.isEmpty()) throw new Exception("配置目录还没定");

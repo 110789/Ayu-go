@@ -2,11 +2,130 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
+
+	"ayu/internal/store"
 )
+
+// notifyTokenFile 是通知鉴权 token 的文件名（1.0.109 起，
+// audit #4 J-P1-2 的长期修法）：守护进程第一次发通知时在二进制旁
+// 生成一个随机 token，之后每次发通知都把它当 extra 带上；App 的
+// NotifyReceiver 收到广播先对 token，对不上就丢掉——别的 App 再也
+// 不能伪造通知。文件名不带 Root 哈希：token 只认“这份二进制”，
+// 不认目录；两个不同目录的守护进程如果共用同一份二进制，读到的
+// 是同一个 token，发出来的广播 App 照样认（它们本来就是同一个
+// App 的守护进程）。
+func notifyTokenFile(exe string) string {
+	return exe + ".notify-token"
+}
+
+// notifyTokenPath 返回当前二进制旁的 token 文件路径。
+func notifyTokenPath() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return notifyTokenPathFor(exe), nil
+}
+
+// notifyTokenPathFor 是 notifyTokenPath 的可测部分：二进制被替换后
+// os.Executable() 会带 " (deleted)" 后缀，不去掉 token 就会写到一个
+// 带后缀的新路径上，App 读的还是旧路径那份，通知全灭（A6-P2-17；
+// 与 ownDaemonProcesses 同款处理）。
+func notifyTokenPathFor(exe string) string {
+	return notifyTokenFile(strings.TrimSuffix(exe, " (deleted)"))
+}
+
+// validNotifyToken 校验 token 格式：32 位小写十六进制。
+func validNotifyToken(tok string) bool {
+	if len(tok) != 32 {
+		return false
+	}
+	for _, c := range tok {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// notifyTokenMu 串行化 token 的加载-生成-写盘（A6-P1-2）：notifyApp
+// 的调用方是并发的（监督、任务执行、重启重试各走自己的 goroutine），
+// token 文件不存在的那一刻两个并发通知会各自生成一个不同的 token、
+// 各自写盘，后写者获胜，先写者那条广播带的 token 就失效、被接收器
+// 丢掉。读-判-生成-写全程持锁，第二个调用进锁后重读文件即看到第一
+// 个写好的合法 token，不再重复生成。注意：这里只加锁、不加内存缓存——
+// 文件仍是唯一事实来源，token 文件被删后下次通知会重新生成，接收器
+// 每次现读也能对上；纯内存缓存会让删文件后守护进程永远发旧 token。
+var notifyTokenMu sync.Mutex
+
+// loadOrCreateNotifyTokenAt 读 path 里的 token；文件不存在或内容
+// 不是合法 token 时生成一个新的写回去。写失败返回错误，调用方
+// 不发这条通知——没 token 的广播接收器一定会丢掉，发了也白发。
+// 文件 0600、原子写（store.WriteBytes），只有 root 与同 UID 能读。
+func loadOrCreateNotifyTokenAt(path string) (string, error) {
+	notifyTokenMu.Lock()
+	defer notifyTokenMu.Unlock()
+	if raw, err := os.ReadFile(path); err == nil {
+		if tok := strings.TrimSpace(string(raw)); validNotifyToken(tok) {
+			// 已存在且合法的 token 也要验权限：0600 只在创建时由
+			// store.WriteBytes 保证，文件若已被改松（手动创建、旧版
+			// 遗留），这里纠正为 0600；纠正失败就删掉重建，别让一个
+			// 别人能读的 token 继续用（A6-P2-16）。
+			if fi, serr := os.Stat(path); serr == nil && fi.Mode().Perm() != 0o600 {
+				if cerr := os.Chmod(path, 0o600); cerr == nil {
+					return tok, nil
+				}
+				_ = os.Remove(path)
+			} else {
+				return tok, nil
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	var rnd [16]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return "", fmt.Errorf("生成通知 token 失败: %w", err)
+	}
+	tok := hex.EncodeToString(rnd[:])
+	if err := store.WriteBytes(path, []byte(tok)); err != nil {
+		return "", fmt.Errorf("保存通知 token 失败 %s: %w", path, err)
+	}
+	return tok, nil
+}
+
+func loadOrCreateNotifyToken() (string, error) {
+	path, err := notifyTokenPath()
+	if err != nil {
+		return "", err
+	}
+	return loadOrCreateNotifyTokenAt(path)
+}
+
+// 注意（A6-P2-16，有意不做轮换）：token 没有轮换入口——token 是 0600
+// root-only 文件，无调用方、无触发时机，单独立一个无调用方的轮换
+// IPC 命令等于死代码；轮换需求留待以后有调用方时再做。
+
+// notifyBroadcastArgs 拼 am broadcast 的完整参数表（可测：token
+// 必须作为 --es token 带上，顺序固定）。
+func notifyBroadcastArgs(tag, title, body, token string) []string {
+	return []string{"/system/bin/am", "broadcast",
+		"-n", "com.ayugo.manager/.NotifyReceiver",
+		"-a", "com.ayugo.manager.NOTIFY",
+		"--es", "tag", tag,
+		"--es", "title", title,
+		"--es", "body", body,
+		"--es", "token", token}
+}
 
 // notifyApp 发一条通知（root 方式，1.0.80 起）：守护进程跑 `am broadcast`
 // 发一条显式广播给 App 的 NotifyReceiver，App 再用自己的
@@ -23,16 +142,22 @@ func (d *Daemon) notifyApp(tag, title, body string) {
 	if tag == "" || title == "" {
 		return
 	}
+	// 1.0.109：广播带 token，接收器对不上就丢（audit #4 J-P1-2 的
+	// 长期修法）。token 拿不到就不发——没 token 的广播一定会被丢，
+	// 发了也白发，只记一笔。
+	token, err := loadOrCreateNotifyToken()
+	if err != nil {
+		if d.lg != nil {
+			d.lg.Printf("通知 token 拿不到，跳过通知 %s: %v", tag, err)
+		}
+		return
+	}
 	// 5 秒超时：am 一挂不能拖死 mainLoop（监督与调度全停在这一行）。
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	// am 在 /system/bin/am，写绝对路径，不依赖守护进程的 PATH。
-	cmd := exec.CommandContext(ctx, "/system/bin/am", "broadcast",
-		"-n", "com.ayugo.manager/.NotifyReceiver",
-		"-a", "com.ayugo.manager.NOTIFY",
-		"--es", "tag", tag,
-		"--es", "title", title,
-		"--es", "body", body)
+	args := notifyBroadcastArgs(tag, title, body, token)
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	out, err := cmd.CombinedOutput()
 	if d.lg == nil {
 		return

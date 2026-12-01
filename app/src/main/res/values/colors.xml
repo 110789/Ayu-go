@@ -72,7 +72,8 @@
     <color name="ring_check">#2f7bff</color>
     <color name="icon_pulse">#1faa6b</color>
     <color name="icon_server">#2f6fed</color>
-    <color name="icon_server_dot">#ffffff</color>
+    <!-- 面板画布底色（A6-P2-5）：跟随深浅，浅色 #F5F5F7、深色 #000000 -->
+    <color name="panel_bg">#F5F5F7</color>
     <color name="icon_circle_green_bg">#e6f6ee</color>
     <color name="icon_circle_blue_bg">#e8f0fe</color>
     <color name="pill_fill">#ffffff</color>

@@ -12,6 +12,9 @@ KS_ALIAS="${KEY_ALIAS:-androiddebugkey}"
 
 [ -x "$BT/aapt2" ] || { echo "missing aapt2: $BT"; exit 1; }
 [ -f "$ANDROID_JAR" ] || { echo "missing android.jar: $ANDROID_JAR"; exit 1; }
+
+# Build the daemon from source (no prebuilt binary in the repo anymore).
+(cd src-pure/ayu/cmd/ayu && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o "$APP_DIR/src/main/assets/Ayu-go" .)
 [ -f "$APP_DIR/src/main/assets/Ayu-go" ] || { echo "missing app/src/main/assets/Ayu-go"; exit 1; }
 
 rm -rf "$OUT"

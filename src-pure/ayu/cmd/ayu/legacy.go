@@ -15,6 +15,9 @@ import (
 
 // readLines 按行读旧版文本配置。超长行（>1MB）只跳过该行、继续读
 // 后面的行，不再像 Scanner 那样整个文件截断；读错记一笔日志（G-P2-52）。
+// 1.0.110（A6-P2-21）：用 ReadLine 分段读、累计超 1MB 就丢弃该行剩余
+// 部分再继续——旧的 ReadString 会先把一整行（哪怕几百 MB、没有换行符）
+// 完整读进内存再判超长。
 func readLines(path string, lg *log.Logger) []string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -24,22 +27,42 @@ func readLines(path string, lg *log.Logger) []string {
 	var out []string
 	r := bufio.NewReader(f)
 	for {
-		line, err := r.ReadString('\n')
-		if line != "" {
-			if len(line) > 1<<20 {
-				if lg != nil {
-					lg.Printf("读取 %s 时有一行超过 1MB，已跳过该行", path)
-				}
-			} else {
-				line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
-				if strings.TrimSpace(line) != "" && !strings.HasPrefix(line, "#") {
-					out = append(out, line)
+		var line []byte
+		tooLong := false
+		var rerr error
+		for {
+			// ReadLine 分段返回：isPrefix 为真表示本行还有后续片段；
+			// 返回的行不含行尾的 \n/\r\n，与旧的 TrimSuffix 逻辑一致。
+			frag, isPrefix, err := r.ReadLine()
+			if !tooLong {
+				if len(line)+len(frag) > 1<<20 {
+					tooLong = true
+					line = nil
+				} else {
+					line = append(line, frag...)
 				}
 			}
+			if err != nil {
+				rerr = err
+				break
+			}
+			if !isPrefix {
+				break
+			}
 		}
-		if err != nil {
-			if err != io.EOF && lg != nil {
-				lg.Printf("读取 %s 失败: %v", path, err)
+		if tooLong {
+			if lg != nil {
+				lg.Printf("读取 %s 时有一行超过 1MB，已跳过该行", path)
+			}
+		} else if len(line) > 0 {
+			s := string(line)
+			if strings.TrimSpace(s) != "" && !strings.HasPrefix(s, "#") {
+				out = append(out, s)
+			}
+		}
+		if rerr != nil {
+			if rerr != io.EOF && lg != nil {
+				lg.Printf("读取 %s 失败: %v", path, rerr)
 			}
 			break
 		}

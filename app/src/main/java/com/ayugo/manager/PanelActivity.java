@@ -37,6 +37,8 @@ public class PanelActivity extends Activity {
     // 1.0.88：当前视频全屏的自定义视图（非空 = 正在全屏）与它的回调。
     private android.view.View customView;
     private android.webkit.WebChromeClient.CustomViewCallback customViewCallback;
+    // A6-P2-6：API 33+ 的系统返回回调（onCreate 里注册，onDestroy 反注册）。
+    private android.window.OnBackInvokedCallback backCallback;
 
     /** 面板地址归一化（卡片、编辑页、面板页三处共用）：
      *  空 + port>0 → http://127.0.0.1:port；全是数字 → 当作端口；
@@ -68,14 +70,34 @@ public class PanelActivity extends Activity {
         // 和面板顶部浅灰浑然一体、看得清（之前浅色图标贴浅色底上看不清）；
         // 深色模式下不改，保持系统默认深底+浅字。
         applyStatusBar();
+        // A6-P2-6：返回键走系统返回分发器（API 33+），不再只靠已废弃的
+        // onBackPressed()：全屏时先退全屏、否则 finish()。注意：框架
+        // Activity 没有 AndroidX 的 getOnBackPressedDispatcher()（本工程
+        // 无 Gradle、无 AndroidX，只有 android.jar），这里用框架等价物
+        // getOnBackInvokedDispatcher()；API 33 以下没有分发器，仍走
+        // 下面的 onBackPressed() 回退（预 API 33 的行为不变）。
+        // 清单里 android:enableOnBackInvokedCallback="true" 让分发器
+        // 在 33+ 上真正接管返回键。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backCallback = () -> {
+                if (customView != null) {
+                    hideCustomView();
+                    return;
+                }
+                finish();
+            };
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, backCallback);
+        }
 
         String url = getIntent().getStringExtra("panel_url");
         if (url == null) url = "";
 
         webView = findViewById(R.id.panel_webview);
-        // 1.0.98：WebView 底色先垫 #F5F5F7（sing-box 浅灰），页面加载前
-        // 不露白；页面自身底色盖住它，深色/彩色页面不受影响。
-        webView.setBackgroundColor(0xFFF5F5F7);
+        // 1.0.98：WebView 底色先垫面板底色（A6-P2-5：跟随深浅的颜色资源，
+        // 浅色 #F5F5F7、深色 #000000），页面加载前不露白；页面自身底色
+        // 盖住它，深色/彩色页面不受影响。之前是无条件 0xFFF5F5F7，深色
+        // 面板加载瞬间闪浅灰、透明区域常驻一块浅灰画布。
+        webView.setBackgroundColor(getColor(R.color.panel_bg));
         // 1.0.96：不再手动按挖孔加 padding，WebView 按系统默认
         // fitsSystemWindows 排在状态栏下面，内容自然避开挖孔。
         if (url.isEmpty()) {
@@ -221,6 +243,9 @@ public class PanelActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        // 回退路径（A6-P2-6）：API 33 以下没有 OnBackInvokedDispatcher，
+        // 33+ 上预测性返回没开时系统仍会调这里。33+ 且预测性返回已开时，
+        // 返回走 onCreate 里注册的 backCallback，这里不会被调到。
         // 1.0.88：视频全屏时，返回先退全屏（恢复 WebView），再按一次才退面板。
         if (customView != null) {
             hideCustomView();
@@ -232,6 +257,13 @@ public class PanelActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        // A6-P2-6：反注册返回回调。
+        if (backCallback != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                try { getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback); } catch (Exception ignored) {}
+            }
+            backCallback = null;
+        }
         // 1.0.88：先把可能还挂着的视频全屏视图清掉，再销毁 WebView。
         hideCustomView();
         // WebView 占内存，关页面时立即彻底销毁，别留着漏。

@@ -164,7 +164,12 @@ func newDaemon(p Paths) (*Daemon, error) {
 	} else if f, err := openLogFile(filepath.Join(managerLogDir(p, c), "daemon.log")); err != nil {
 		d.lg.Printf("管理器日志打不开，仅写 stderr，守护进程照常启动: %v", err)
 	} else {
+		// A6-P2-20：installManagerLog 要求调用方持有 logMu（见
+		// log_paths.go），reload/cmdSetLogRoot/cmdSetStorage 都照做，
+		// 只有这里例外——启动时虽是单线程，契约还是要守。
+		d.logMu.Lock()
 		d.installManagerLog(f)
+		d.logMu.Unlock()
 	}
 	d.loadState()
 	// 只在非冷启动时认领外部进程：冷启动下 desired 为空，停机期间
@@ -253,6 +258,32 @@ func (d *Daemon) clampConfigRanges(c *Config) {
 			d.lg.Printf("任务 %s 的超时 %d 超出 0-86400 秒，按默认处理", t.ID, t.TimeoutSec)
 			t.TimeoutSec = 0
 		}
+	}
+}
+
+// clampServiceTuneFields 把服务的调参数字钳制到 validTune 同款范围：
+// MaxRestarts -1..1000、BackoffMaxSec 0..3600、StableSec 0..3600、
+// StopTimeoutSec 0..300、StartDelaySec 0..600；超限按默认 0 处理，
+// 与 clampConfigRanges（加载/reload 路）一致。svc.add 是第三条写入
+// 路径，之前完全绕过校验（A6-P1-4）：BackoffMaxSec=10^10 这类值
+// 会在活的守护进程上把 time.Duration 乘法溢出成负数，退避/停止
+// 等待当场失效。钳制不用拒绝：UPSERT 编辑时未发送的字段沿用旧值，
+// 旧配置里已有的超限值若被拒绝会导致该服务永远编辑不了。
+func clampServiceTuneFields(s *Service) {
+	if s.MaxRestarts < -1 || s.MaxRestarts > 1000 {
+		s.MaxRestarts = 0
+	}
+	if s.BackoffMaxSec < 0 || s.BackoffMaxSec > 3600 {
+		s.BackoffMaxSec = 0
+	}
+	if s.StableSec < 0 || s.StableSec > 3600 {
+		s.StableSec = 0
+	}
+	if s.StopTimeoutSec < 0 || s.StopTimeoutSec > 300 {
+		s.StopTimeoutSec = 0
+	}
+	if s.StartDelaySec < 0 || s.StartDelaySec > 600 {
+		s.StartDelaySec = 0
 	}
 }
 
@@ -465,6 +496,11 @@ func runDaemon(p Paths) error {
 		return err
 	}
 	defer d.closeManagerLog()
+	// A6-P1-3：启动日志里打一行 token 文件实际路径（只写路径，不写值），
+	// 方便与 App 的 NotifyReceiver 读到的位置核对。
+	if tp, err := notifyTokenPath(); err == nil {
+		d.lg.Printf("通知 token 文件：%s", tp)
+	}
 	// Upgrade known flat unified instances under the exclusive instance lock.
 	if cfg := d.snapshot(); cfg.StorageDir != "" && cfg.StorageLayout == "" {
 		if response := d.cmdSetStorage(Request{Cmd: "storage.set", Args: []string{cfg.StorageDir}}); !response.OK {
@@ -989,6 +1025,12 @@ func (d *Daemon) cmdAddProgram(r Request) Response {
 			return Response{Msg: "工作目录不存在: " + merged.Dir}
 		}
 	}
+	// A6-P1-4：调参数字字段按 validTune/clampConfigRanges 同款范围钳制
+	// （不用拒绝：UPSERT 编辑时未发送的字段沿用旧值，旧配置里已有的
+	// 超限值若被拒绝会导致该服务永远编辑不了；钳制与加载/reload
+	// 行为一致）。不钳制的话，BackoffMaxSec=10^10 这类值会在活的
+	// 守护进程上把 time.Duration 乘法溢出成负数，退避/停止等待当场失效。
+	clampServiceTuneFields(&merged)
 	// 校验通过的合并值写回请求，供下面的 mutate 用（Dir 的默认值、
 	// Name 的默认值都在这里定）。
 	s = merged

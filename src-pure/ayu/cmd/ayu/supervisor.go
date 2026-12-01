@@ -711,10 +711,14 @@ func (d *Daemon) superviseOnce() time.Time {
 // newDaemon 调用：冷启动下 desired 为空，停机期间用户手动起的同名
 // 应用会被误认领；管理器重启时 desired 已从 state 恢复，已停的服务
 // 因 desired 已知而不会被认领。
+// 1.0.110（A6-P2-11，audit #4 G-P2-16 从未修）：只认领 Auto=true
+// 的服务——没有 desired 记录的 Auto=false 服务（停机期间手改配置
+// 加进去的、或 state.json 里恰好没有它那条）之前会被误认领并纳入
+// 崩溃重启，用户从没让守护进程管它。
 func (d *Daemon) adoptApps() {
 	cfg := d.snapshot()
 	for _, s := range cfg.Services {
-		if (s.Kind == "app") && s.Restart && len(d.pidsOf(s)) > 0 {
+		if (s.Kind == "app") && s.Auto && s.Restart && len(d.pidsOf(s)) > 0 {
 			d.mu.Lock()
 			if _, known := d.desired[s.ID]; !known {
 				d.desired[s.ID] = true

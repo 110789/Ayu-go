@@ -66,18 +66,33 @@ func taskHome(command, workDir string) string {
 	return ""
 }
 
-func taskExecutionEnv(command, workDir string) []string {
+func taskExecutionEnv(command, workDir string, fallbacks ...string) []string {
 	env := taskRuntimeEnv(command)
 	home := taskHome(command, workDir)
 	if home == "" {
 		// 推不出 home 时用任务工作目录兜底（工作目录本身已验过存在），
-		// 再不行用系统临时目录：总比带着 HOME=/ 跑强——子进程往 /
-		// 写配置/缓存会在根目录留下垃圾，甚至悄悄成功（G-P2-58）。
-		// taskHome 内部已先试过工作目录，这里一般只剩 TempDir 兜底。
+		// 再按 /data/local/tmp → 配置根目录 → 系统临时目录的顺序试
+		// 存在性，与 taskWorkingDirectory 同款（A6-P2-22）：
+		// os.TempDir() 在安卓上常是 /tmp，而 /tmp 通常不存在，子进程
+		// 往 $HOME/.config、$HOME/.cache 写时会失败。fallbacks 是
+		// 调用方给的兜底目录（配置根目录）。
+		// 总比带着 HOME=/ 跑强——子进程往 / 写配置/缓存会在根目录
+		// 留下垃圾，甚至悄悄成功（G-P2-58）。
+		// taskHome 内部已先试过工作目录，这里一般只剩后面的兜底。
 		if usableTaskHome(workDir) {
 			home = filepath.Clean(workDir)
+		} else if usableTaskHome("/data/local/tmp") {
+			home = "/data/local/tmp"
 		} else {
-			home = os.TempDir()
+			for _, fb := range fallbacks {
+				if usableTaskHome(fb) {
+					home = filepath.Clean(fb)
+					break
+				}
+			}
+			if home == "" {
+				home = os.TempDir()
+			}
 		}
 	}
 	if home == "" || usableTaskHome(os.Getenv("HOME")) {

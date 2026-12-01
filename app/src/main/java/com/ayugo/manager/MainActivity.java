@@ -29,7 +29,7 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
 
     private static final String PREFS = "ayu_native";
-    private static final String BOOT_BIN = "/data/local/tmp/Ayu-go";
+    public static final String BOOT_BIN = "/data/local/tmp/Ayu-go";
     private static final String BOOT_SCRIPT = "/data/adb/service.d/ayu-go.sh";
 
     private volatile DaemonClient client;
@@ -738,6 +738,12 @@ public class MainActivity extends Activity {
      *  图标是 "none" 时退回原来的 12dp 圆点；"letter" 时圆角底里放服务名首字母。 */
     private View svcIconView(Models.Svc s) {
         String icon = SvcIcon.resolve(s);
+        // A6-P2-7：存量未知图标（手改配置、跨版本删图标后读到的旧值）
+        // drawable() 返回 0，setImageResource(0) 会把图清掉、只剩一块
+        // 空色块——回退到首字母分支，至少有个图案。
+        if (!"none".equals(icon) && !"letter".equals(icon) && SvcIcon.drawable(icon) == 0) {
+            icon = "letter";
+        }
         if ("none".equals(icon)) {
             View dot = new View(this);
             dot.setBackgroundResource(s.running ? R.drawable.bg_dot_green : R.drawable.bg_dot_gray);
@@ -1300,6 +1306,15 @@ public class MainActivity extends Activity {
             toast("请填写绝对目录，比如 /data/local/tmp/My files");
             return;
         }
+        // A6-P2-9：目录名里的控制字符（换行/制表符等）既没被手拼 JSON
+        // 转义、写出的 .last-dir 文件会是非法 JSON，开机自启静默失效；
+        // 这里直接拒绝，seedBootSelection 再用 JSONObject 生成，双保险。
+        for (int i = 0; i < dir.length(); i++) {
+            if (Character.isISOControl(dir.charAt(i))) {
+                toast("目录名不能含控制字符");
+                return;
+            }
+        }
         // "/" 与只有一级的目录不接受：根目录可写时守护进程会在 / 写 ayu.json、
         // 日志与运行状态；配置目录至少要两级。
         String norm = dir;
@@ -1447,8 +1462,15 @@ public class MainActivity extends Activity {
 
     // 把“记住的目录”写到开机二进制旁边（守护进程自己的机制：<二进制>.last-dir.0.json），
     // 开机时不带 --dir 也能自动找到目录。文件须 root 所有、0600，守护进程才会认。
+    // A6-P2-9：用 JSONObject 生成，天然转义控制字符——手拼 JSON 只转义
+    // 了 \ 与 "，目录名里的换行会把文件写成非法 JSON，开机自启静默失效。
     private boolean seedBootSelection(String root) {
-        String json = "{\"root\": \"" + root.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
+        String json;
+        try {
+            json = new JSONObject().put("root", root).toString();
+        } catch (Exception e) {
+            return false;
+        }
         String sel = BOOT_BIN + ".last-dir.0.json";
         return DaemonManager.runSu("printf '%s' " + DaemonManager.shellQuote(json)
                 + " > " + DaemonManager.shellQuote(sel)

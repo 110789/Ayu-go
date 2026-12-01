@@ -55,6 +55,48 @@ func writeStorageLocator(p Paths, loc storageLocator) error {
 	return nil
 }
 
+// hasCustomStorageMarker 判断当前 Root 是否曾经设过自定义存储目录：
+// 标记文件存在且内容有效（Root 对得上、StorageDir 非空）即为真，
+// 同时返回标记内容（供报错文案指明原自定义目录）。
+// 只回答“有没有一份有效标记”：标记损坏时返回 false、只记一笔，
+// 认领决策绝不能用它——要区分“不存在”与“存在但损坏”请走
+// lookupCustomStorageMarker（A6-P1-5），损坏是 fail-closed 信号。
+func hasCustomStorageMarker(p Paths) (customStorageMarker, bool) {
+	m, err := readCustomStorageMarker(p)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "自定义目录标记不可用（%v），按无标记处理\n", err)
+		return customStorageMarker{}, false
+	}
+	if m.StorageDir == "" {
+		return customStorageMarker{}, false
+	}
+	return m, true
+}
+
+// ensureCustomStorageMarker 自愈：已有自定义存储目录但标记缺失时
+// 补写（1.0.109 之前设的自定义目录没有标记，靠启动时这次补写；
+// 只在缺失时写，已有就不动）。写失败只记一笔，不堵启动。
+// 1.0.110：标记存在但内容与定位里的实际目录不一致（陈旧标记，
+// A6-P2-14）或存在但损坏（A6-P1-5）时，按定位文件重写——定位
+// 文件里有真实的自定义目录可作依据；不重写的话，以后真走到
+// fail-closed 分支，报错文案指的会是错误的旧目录。
+func ensureCustomStorageMarker(p Paths, dir string) {
+	m, state, err := lookupCustomStorageMarker(p)
+	switch state {
+	case markerPresent:
+		if canonicalRoot(m.StorageDir) == canonicalRoot(dir) {
+			return
+		}
+		fmt.Fprintf(os.Stderr, "自定义目录标记内容陈旧（记着 %s，定位指着 %s），按定位文件重写\n", m.StorageDir, dir)
+	case markerBad:
+		fmt.Fprintf(os.Stderr, "自定义目录标记已损坏（%v），按定位文件重写\n", err)
+	case markerAbsent:
+	}
+	if err := writeCustomStorageMarker(p, dir); err != nil {
+		fmt.Fprintf(os.Stderr, "自定义目录标记补写失败（不影响本次启动）: %v\n", err)
+	}
+}
+
 // restoreStorageLocatorFromBackup 用二进制旁的备份恢复定位文件：
 // 备份不存在、读不出来、属主/Root 对不上、指向的目录已不存在，
 // 都算“没有可用备份”，返回 false、不报错，由调用方决定是新建
@@ -89,6 +131,19 @@ func restoreStorageLocatorFromBackup(p Paths) (bool, error) {
 	return true, nil
 }
 
+// markerResidualError：标记证明以前设过自定义目录，Root 下那份旧配置
+// 是迁移残留，不再自动认领。启动路径与 reload 路径共用同一文案
+// （A6-P1-1/A6-P1-6）：报错里写清标记记录的自定义目录与 storage set 指引。
+func markerResidualError(legacyPath, customDir string) error {
+	return fmt.Errorf("旧配置文件 %s 是迁移后留下的残留（曾设过自定义存储目录 %s），不再自动认领；原配置未被删除，请用 `storage set <旧目录>` 指回原目录", legacyPath, customDir)
+}
+
+// markerBadError：标记文件存在但损坏/不可读，无法判断 Root 下的旧配置
+// 是不是迁移残留——fail-closed，不再自动认领（A6-P1-5）。
+func markerBadError(err error) error {
+	return fmt.Errorf("自定义目录标记已损坏/不可读（%v），无法判断 Root 下的旧配置是不是迁移残留，不再自动认领；原配置未被删除，请用 `storage set <旧目录>` 指回原目录", err)
+}
+
 // recoverStorageLocator 在启动加载前处理定位文件：缺失时优先用
 // 二进制旁的备份恢复，没有备份就放行（由调用方按 Root 是否全新
 // 决定新建还是 fail-closed）；损坏/无效时先改名留档、再试备份恢复，
@@ -101,8 +156,26 @@ func recoverStorageLocator(p Paths) error {
 	locPath := p.StorageLocatorFile()
 	raw, err := os.ReadFile(locPath)
 	if errors.Is(err, os.ErrNotExist) {
-		if _, rerr := restoreStorageLocatorFromBackup(p); rerr != nil {
+		restored, rerr := restoreStorageLocatorFromBackup(p)
+		if rerr != nil {
 			return rerr
+		}
+		if restored {
+			return nil
+		}
+		// A6-P1-6：定位缺失、备份也没恢复——这是 reload 的漏斗（也是
+		// 所有认领行为的公共漏斗）：标记在就说明 Root 下那份旧配置
+		// 是迁移残留，reload 绝不能把它读进来换掉运行中的配置。
+		// 定位存在时（正常 reload）走不到这里，不受影响。
+		// 报错文案与启动路径一致（storage set 指引）。
+		if m, state, merr := lookupCustomStorageMarker(p); state == markerPresent {
+			legacy := filepath.Join(p.ConfDir(), "ayu.json")
+			if _, lerr := os.Lstat(legacy); os.IsNotExist(lerr) {
+				legacy = filepath.Join(p.Root, "ayu.json")
+			}
+			return markerResidualError(legacy, m.StorageDir)
+		} else if state == markerBad {
+			return markerBadError(merr)
 		}
 		return nil
 	}
@@ -486,6 +559,8 @@ func (d *Daemon) cmdSetStorage(r Request) Response {
 	// ---- 提交阶段（持锁）：只做改名 + 指针切换 ----
 	// 加锁顺序全局固定：logMu → stMu → mu（见 Daemon 结构体上
 	// 的注释）。三把锁只包改名与内存切换，慢 I/O 已在准备阶段做完。
+	// markerWarn：标记写失败时在成功消息里追加的警告句（A6-P2-15）。
+	markerWarn := ""
 	d.logMu.Lock()
 	defer d.logMu.Unlock()
 	d.stMu.Lock()
@@ -565,8 +640,31 @@ func (d *Daemon) cmdSetStorage(r Request) Response {
 		if err := writeStorageLocatorBackup(d.paths, storageLocator{StorageDir: dir, Layout: next.StorageLayout}); err != nil {
 			d.lg.Printf("存储目录定位备份写入失败（定位本身已保存）: %v", err)
 		}
+		// 1.0.109：记一笔“设过自定义目录”，定位+备份以后全丢时，
+		// 靠它判断 Root 下的旧配置是不是迁移残留。只在真·自定义目录
+		// 时写：dir == Root 时 Root 就是默认位置，不是自定义目录，
+		// 写了会把 Root 记成“自定义目录”、误导以后的 fail-closed
+		// 文案（A6-P2-12；flat→categorized 自动升级就走这条路）。
+		// 相等且已有旧标记时顺手清掉。
+		if canonicalRoot(dir) != canonicalRoot(d.paths.Root) {
+			if err := writeCustomStorageMarker(d.paths, dir); err != nil {
+				d.lg.Printf("自定义目录标记写入失败（定位本身已保存）: %v", err)
+				// A6-P2-15：写失败不能只记一笔就报成功——标记没装上，
+				// 残留保护悄悄缺失；成功消息里追加一句警告，用户看得见。
+				markerWarn = "（警告：自定义目录标记写入失败，定位丢失后旧配置残留保护可能不生效）"
+			}
+		} else if err := removeCustomStorageMarker(d.paths); err != nil {
+			d.lg.Printf("自定义目录标记清理失败（目录 %s 不是自定义目录，旧标记已残留）: %v", dir, err)
+		}
 	} else {
 		_ = removeStorageLocatorBackup(d.paths)
+		// 1.0.109：迁回默认布局，标记一起清——配置又回到
+		// <Root>/配置/ayu.json，旧配置认领分支该恢复正常；
+		// 标记留着会把当前配置误判成残留。删失败记一笔，别用 _ =
+		// 吞掉（A6-P2-15）：陈旧标记残留会让下次定位丢失时误判 fail-closed。
+		if err := removeCustomStorageMarker(d.paths); err != nil {
+			d.lg.Printf("自定义目录标记清理失败（迁回默认后旧标记已残留）: %v", err)
+		}
 	}
 	syncDir(filepath.Dir(target))
 	syncDir(filepath.Dir(locFile))
@@ -596,7 +694,7 @@ func (d *Daemon) cmdSetStorage(r Request) Response {
 	}
 	// 回滚用的临时文件提交成功后就没用了，清掉。
 	_ = os.Remove(bakTmp)
-	return okMsg("配置与日志已统一切换；选择已保存，原文件保留。运行中的服务/任务下次启动切换日志，daemon.out 下次启动生效")
+	return okMsg("配置与日志已统一切换；选择已保存，原文件保留。运行中的服务/任务下次启动切换日志，daemon.out 下次启动生效" + markerWarn)
 }
 
 // writeTmpFile 把 data 写进 dir 下的临时文件（0600、fsync 落盘），

@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 public class DaemonManager {
 
     public static final String BIN_NAME = "Ayu-go";
-    public static final String VERSION = "2.1.22";
+    public static final String VERSION = "2.1.24";
     /** App 自带的管理目录（配置、日志、运行状态都放这里），用户不用填、不用管。 */
     public static final String FIXED_ROOT = "/data/local/tmp/Ayu-go-app";
     /** 本次启动搬过来的旧目录（没有搬就是 null）；搬家失败时的说明。 */
@@ -40,7 +40,11 @@ public class DaemonManager {
      * "Ayu-go.ipc1"，升级后私有目录里 2.1.21 的旧二进制 + 旧标记还在，
      * extractBinary 只认标记就直接返回旧二进制，verifyBin 再也没机会跑，
      * 新守护进程永远拉不起来（1.0.98 接管回归的根因）。标记带版本后，
-     * 升级 = 标记名对不上 = 强制重解 + verifyBin，平时仍免 su。 */
+     * 升级 = 标记名对不上 = 强制重解 + verifyBin，平时仍免 su。
+     * 1.0.109：标记内容是二进制的 SHA256——同版本内二进制坏了但标记
+     * 还在时，旧逻辑会直接返回坏二进制；现在先对 SHA，对不上就重解。
+     * ≤1.0.108 的标记是空文件，读不到合法 SHA 就当没有标记，升级后
+     * 第一次启动重解一次、把标记补成带 SHA 的。 */
     private static final String IPC_MARKER = BIN_NAME + ".ipc1." + VERSION;
     private static final String TMP_BIN = "/data/local/tmp/ayu-go-app/Ayu-go";
 
@@ -177,8 +181,8 @@ public class DaemonManager {
      * 否定结果缓存 10 分钟：首次探测可能因授权弹窗、su 响应慢而超时，
      * 完全不缓存会让每次启动都重测，缓存整个进程生命周期又会让一次
      * 偶然失败把 -mm 修法悄悄禁掉，10 分钟是个折中。 */
-    private static Boolean suMmSupported = null;
-    private static long suMmNegativeUntil = 0;
+    private static volatile Boolean suMmSupported = null;
+    private static volatile long suMmNegativeUntil = 0;
 
     private static boolean suSupportsMm() {
         if (suMmSupported != null && suMmSupported) return true;
@@ -246,15 +250,53 @@ public class DaemonManager {
      * 标记文件名带版本号（见 IPC_MARKER），只在解包时 verifyBin 通过后才建，
      * 所以有标记即表示这份拷贝就是当前 VERSION 且曾经验过；版本一升标记名
      * 就对不上，调用方会重解，不会再把旧版二进制当成已校验的返回。
+     * 1.0.109：光有标记还不够，标记里还存着解包时二进制的 SHA256，
+     * 这里先对 SHA 再信任——同版本内二进制坏了（闪存/别的工具误动）
+     * 但标记还在时，旧逻辑会直接返回坏二进制。SHA 是免 su 的本地
+     * 计算，快路径不加 su 调用。≤1.0.108 的标记是空文件，读不到合法
+     * SHA 就当没有标记，调用方重解一次、把标记补成带 SHA 的。
      * 注意：/data/local/tmp 里的那份不算——它是 extractBinary 的 su 拷贝兜底，
      * 任何人都能写，没经过这里的标记校验，不能直接信任。 */
     private static String binPathIfReady(Context ctx) {
         File out = new File(ctx.getFilesDir(), BIN_NAME);
         File marker = new File(ctx.getFilesDir(), IPC_MARKER);
         if (out.exists() && marker.exists() && out.length() > 0 && out.canExecute()) {
-            return out.getAbsolutePath();
+            String expected = readMarkerSha(marker);
+            if (expected != null && expected.equals(sha256File(out))) {
+                return out.getAbsolutePath();
+            }
         }
         return null;
+    }
+
+    /** 读标记文件里的 SHA256（64 位小写十六进制）：读不到或格式不对
+     * 返回 null（≤1.0.108 的空标记走这条路，调用方当没有标记处理）。 */
+    private static String readMarkerSha(File marker) {
+        try {
+            byte[] raw = java.nio.file.Files.readAllBytes(marker.toPath());
+            String s = new String(raw, StandardCharsets.UTF_8).trim().toLowerCase(java.util.Locale.ROOT);
+            if (s.length() != 64) return null;
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return null;
+            }
+            return s;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 把二进制的 SHA256 写进标记文件；写失败返回 false（调用方删标记，
+     * 下次启动重解，不把没校验的二进制当成已校验的返回）。 */
+    private static boolean writeMarkerSha(File marker, File bin) {
+        String sha = sha256File(bin);
+        if (sha == null) return false;
+        try (FileOutputStream fos = new FileOutputStream(marker)) {
+            fos.write(sha.getBytes(StandardCharsets.UTF_8));
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** 解包互斥：两个并发调用共用同一个 Ayu-go.tmp 会写坏二进制。 */
@@ -299,9 +341,17 @@ public class DaemonManager {
             Process chmod = Runtime.getRuntime().exec(new String[]{"chmod", "755", out.getAbsolutePath()});
             if (!chmod.waitFor(10, TimeUnit.SECONDS)) { chmod.destroy(); return null; }
             if (out.canExecute() && verifyBin(out.getAbsolutePath())) {
-                marker.createNewFile();
+                // 1.0.109：标记里写进二进制的 SHA，下次启动 binPathIfReady
+                // 先对 SHA 再信任；写不进去就删标记——这一次照常用，下次
+                // 启动重解，不把没校验的二进制当成已校验的返回。
+                if (!writeMarkerSha(marker, out)) marker.delete();
                 // 1.0.99：清掉 ≤1.0.98 留下的不带版本旧标记，避免它以后被误认。
                 new File(ctx.getFilesDir(), BIN_NAME + ".ipc1").delete();
+                // D6-J3：清掉旧版本留下的标记（Ayu-go.ipc1.<旧版本>），只留
+                // 当前版本这份——每次升级留一个，越攒越多。
+                File[] stale = ctx.getFilesDir().listFiles((dir, name) ->
+                        name.startsWith(BIN_NAME + ".ipc1.") && !name.equals(IPC_MARKER));
+                if (stale != null) for (File f : stale) f.delete();
                 return out.getAbsolutePath();
             }
             // 私有目录里的二进制跑不起来（个别机型/SELinux 会拦）：改由 su 拷到
@@ -336,15 +386,8 @@ public class DaemonManager {
         return list;
     }
 
-    /** 在 ps 里找正在跑的 Ayu-go daemon（任意 UID）。 */
-    public static DaemonProc findDaemonProc() {
-        List<DaemonProc> list = listDaemonProcs();
-        return list.isEmpty() ? null : list.get(0);
-    }
-
     /** ps 里全部正在跑的 Ayu-go daemon（任意 UID）。两个守护进程同时跑
-     *（不同目录）时，无参 findDaemonProc 只返回第一个，会认错目录；
-     * 需要按目录挑时走这里，调用方自己按记住的目录/偏好目录优先匹配。 */
+     *（不同目录）时，按目录挑走 findDaemonProc(root)，别拿第一个。 */
     public static List<DaemonProc> findAllDaemonProcs() {
         return listDaemonProcs();
     }
@@ -756,6 +799,23 @@ public class DaemonManager {
             }
         }
 
+        if (!pong) {
+            // A6-P2-3：ping 不通时先看是不是已有 root 守护进程占着 socket：
+            // IPC 挂死的旧进程不杀掉，新守护进程 bind 不上、永远起不来，
+            // 15 秒轮询里 ping 到的始终是旧的。杀不掉就直接抛错，文案写
+            // kill <pid>——kill 不走 IPC；./Ayu-go quit 走 IPC，挂死的
+            // 守护进程根本不会响应，别把用户引向一条走不通的路。
+            // （非 root 的旧进程上面已经杀过，这里只剩 root 的。）
+            DaemonProc stuck = findDaemonProc(rootDir);
+            if (stuck != null && stuck.uid == 0) {
+                if (!killDaemonAndWait(stuck, rootDir)) {
+                    throw new Exception("守护进程已经在跑（PID " + stuck.pid
+                            + "），但 App 连不上它，也停不掉它。请先在 Termux 里执行 kill "
+                            + stuck.pid + " 掉它（kill 不走 IPC），再重试。");
+                }
+            }
+        }
+
         String cmd = "nohup " + shellQuote(bin) + " --dir " + shellQuote(rootDir)
                 + " daemon >/dev/null 2>&1 &";
         if (runDaemonSu(cmd, 5, client) == null) throw new Exception("su 拉起守护进程失败，请确认已给 App root 权限");
@@ -785,7 +845,7 @@ public class DaemonManager {
                         + "），新守护进程没接管。请先在 Termux 里对它执行 ./Ayu-go quit，再重试。");
             }
             throw new Exception("守护进程已经在跑（PID " + proc.pid + "），但 App 连不上它。最后一次错误："
-                    + lastErr + "。请先在 Termux 里对它执行 ./Ayu-go quit，再重试。");
+                    + lastErr + "。请先在 Termux 里执行 kill " + proc.pid + " 掉它（kill 不走 IPC，./Ayu-go quit 走 IPC、连不上的守护进程不会响应），再重试。");
         }
         throw new Exception("守护进程 15 秒还没起来（最后一次："
                 + (lastErr.isEmpty() ? "没有返回" : lastErr)

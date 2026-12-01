@@ -613,7 +613,7 @@ func (u *UI) taskForm(ex *TaskStatus) {
 	if dir == "" && filepath.IsAbs(first) {
 		dir = filepath.Dir(first)
 	}
-	dir = u.ask("工作目录(留空使用用户目录):", dir)
+	dir = u.askEditable("工作目录(留空使用用户目录，- 默认):", dir)
 	timeout := u.askInt("超时秒数(0=不限):", cur.TimeoutSec, 0, 86400)
 	id := cur.ID
 	if ex == nil {

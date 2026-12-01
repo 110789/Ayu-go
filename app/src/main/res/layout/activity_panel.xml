@@ -5,4 +5,4 @@
     android:id="@+id/panel_webview"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#F5F5F7" />
+    android:background="@color/panel_bg" />

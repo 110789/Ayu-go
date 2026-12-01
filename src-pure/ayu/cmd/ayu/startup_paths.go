@@ -114,7 +114,16 @@ func prepareStartupDirectory(p Paths) error {
 	}
 	if _, err := os.Lstat(p.StorageLocatorFile()); err == nil {
 		_, _, err := readConfigAtPaths(p)
-		return err
+		if err != nil {
+			return err
+		}
+		// 自愈（1.0.109 起）：定位指着自定义目录、但标记还没写过时
+		// 补写——1.0.109 之前设的自定义目录没有标记，靠这次补写，
+		// 否则以后定位+备份一丢，旧配置认领分支还会把残留当真。
+		if loc, lerr := p.readStorageLocator(); lerr == nil && loc.StorageDir != "" && canonicalRoot(loc.StorageDir) != canonicalRoot(p.Root) {
+			ensureCustomStorageMarker(p, loc.StorageDir)
+		}
+		return nil
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -124,12 +133,25 @@ func prepareStartupDirectory(p Paths) error {
 		if err := store.ReadJSON(legacy, &c); err != nil {
 			return err
 		}
+		// 1.0.110（A6-P1-1）：标记检查提前到两个认领分支之前——
+		// 不论残留配置的 StorageDir 是 Root（分类布局，最常见的
+		// 迁移残留形态）还是 ""（无绑定），标记在就说明这份是
+		// 迁移后留下的残留，一律 fail-closed；只有标记不存在时
+		// 才按下面的分支认领。1.0.109 只在 StorageDir == "" 的子
+		// 分支里查标记，分类残留照旧被认领。
+		if m, state, merr := lookupCustomStorageMarker(p); state == markerPresent {
+			return markerResidualError(legacy, m.StorageDir)
+		} else if state == markerBad {
+			return markerBadError(merr)
+		}
 		if c.StorageDir != "" {
 			if c.StorageDir != p.Root || c.StorageLayout != categorizedLayout {
 				return fmt.Errorf("已有配置目录不匹配，原文件保留: %s", legacy)
 			}
 			return writeStorageLocator(p, storageLocator{StorageDir: p.Root, Layout: categorizedLayout})
 		}
+		// 没有 StorageDir 绑定的旧配置，又没有标记：真·老用户
+		// 的配置（从没设过自定义目录），照常认领。
 		return nil
 	} else if !os.IsNotExist(err) {
 		return err
@@ -142,6 +164,13 @@ func prepareStartupDirectory(p Paths) error {
 		var c Config
 		if err := store.ReadJSON(target, &c); err != nil {
 			return fmt.Errorf("读取已有配置失败，原文件保留: %w", err)
+		}
+		// A6-P1-1：平铺分支同样先查标记再认领（标记在 = 迁移残留，
+		// fail-closed；标记损坏 = 无法判断，同样 fail-closed）。
+		if m, state, merr := lookupCustomStorageMarker(p); state == markerPresent {
+			return markerResidualError(target, m.StorageDir)
+		} else if state == markerBad {
+			return markerBadError(merr)
 		}
 		if c.StorageDir == "" && c.StorageLayout == "" {
 			// 平铺的普通 ayu.json：认领它，写空布局定位文件继续，
@@ -163,6 +192,12 @@ func prepareStartupDirectory(p Paths) error {
 	if restored, rerr := restoreStorageLocatorFromBackup(p); rerr != nil {
 		return rerr
 	} else if restored {
+		// A6-P2-13：定位刚靠备份救回来，正是最需要补标记的时刻
+		// （1.0.109 之前设的自定义目录本来就没有标记），与定位
+		// 已存在分支同款自愈；否则备份再丢一次，残留就不受保护。
+		if loc, lerr := p.readStorageLocator(); lerr == nil && loc.StorageDir != "" && canonicalRoot(loc.StorageDir) != canonicalRoot(p.Root) {
+			ensureCustomStorageMarker(p, loc.StorageDir)
+		}
 		_, _, err := readConfigAtPaths(p)
 		return err
 	}

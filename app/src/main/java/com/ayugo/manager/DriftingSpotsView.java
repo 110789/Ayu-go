@@ -35,9 +35,15 @@ public class DriftingSpotsView extends View {
 
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
-            t += 0.002f;
-            if (t >= 1f) t -= 1f;
-            invalidate();
+            // A6-P2-4：窗口不可见（MainActivity 切后台/打开面板、编辑页）
+            // 时跳过本次绘制——视图还 attach 着，ticker 本来会每 200ms
+            // invalidate() 一次、每帧新建 3 个 RadialGradient，全是
+            // 看不见的无效绘制，纯耗电。
+            if (getWindowVisibility() == View.VISIBLE) {
+                t += 0.002f;
+                if (t >= 1f) t -= 1f;
+                invalidate();
+            }
             postDelayed(this, 200);
         }
     };

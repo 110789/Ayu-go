@@ -53,6 +53,132 @@ func currentStorageBackupFile(p Paths) (string, error) {
 	return storageBackupFile(exe, os.Geteuid(), p.Root), nil
 }
 
+// customStorageMarkerFile 是“曾经设过自定义存储目录”的标记文件路径
+// （1.0.109 起，audit #5 A-P1-1 的残留边界）：与定位备份同款位置
+// （二进制旁）、同款命名（带 UID 与 Root 哈希，一个 Root 一份），
+// 内容记着是哪个 Root、自定义目录是哪个。定位文件与备份都在 Root
+// 里，丢了就都没了；这份标记在二进制旁，独立于它俩——定位+备份
+// 全丢时，靠它判断 Root 下那份旧配置是真正的老用户配置，还是
+// 迁移后留下的残留。
+//
+// 边界（A6-P2-19）：标记与定位备份住在同一个目录、同生同死——
+// App 重装/二进制重解到新路径、二进制旁目录被清理时，两者一起没；
+// 标记真正多出来的保护只有一个窄窗口：定位丢失、且备份单独损坏/
+// 指向已删目录、但标记完好。第二副本必须换位置才有独立意义（放回
+// Root 内等于把“独立信号”放回它要防的那个目录，同样不是独立），
+// 本次不做第二副本。
+func customStorageMarkerFile(exe string, uid int, root string) string {
+	sum := sha256.Sum256([]byte(canonicalRoot(root)))
+	return exe + ".custom-storage." + strconv.Itoa(uid) + "." + hex.EncodeToString(sum[:6]) + ".json"
+}
+
+func currentCustomStorageMarkerFile(p Paths) (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return customStorageMarkerFile(exe, os.Geteuid(), p.Root), nil
+}
+
+// customStorageMarker 是标记文件的内容。
+type customStorageMarker struct {
+	Root       string `json:"root"`
+	StorageDir string `json:"storage_dir"`
+}
+
+// writeCustomStorageMarker 写“设过自定义目录”标记：storage set
+// 迁到自定义目录时调。写失败只返回错误，由调用方决定是记一笔
+// 还是报错——定位本身不受影响。
+func writeCustomStorageMarker(p Paths, dir string) error {
+	path, err := currentCustomStorageMarkerFile(p)
+	if err != nil {
+		return err
+	}
+	return store.WriteJSON(path, customStorageMarker{Root: canonicalRoot(p.Root), StorageDir: dir})
+}
+
+// removeCustomStorageMarker 删标记：迁回默认布局时调——配置又
+// 回到 <Root>/配置/ayu.json，旧配置认领分支该恢复正常；标记
+// 留着会把当前配置误判成残留。
+func removeCustomStorageMarker(p Paths) error {
+	path, err := currentCustomStorageMarkerFile(p)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// readCustomStorageMarker 读标记：与定位备份同款安全检查（不是
+// 普通文件、属主不对、Root 对不上都不信）。文件不存在返回
+// （空标记，nil）；内容无效返回错误。调用方必须用
+// lookupCustomStorageMarker 区分“不存在”与“存在但损坏”——
+// 后者是 fail-closed 信号，绝不能按“没有标记”处理（A6-P1-5）。
+func readCustomStorageMarker(p Paths) (customStorageMarker, error) {
+	path, err := currentCustomStorageMarkerFile(p)
+	if err != nil {
+		return customStorageMarker{}, err
+	}
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return customStorageMarker{}, nil
+	}
+	if err != nil {
+		return customStorageMarker{}, err
+	}
+	if !fi.Mode().IsRegular() {
+		return customStorageMarker{}, fmt.Errorf("自定义目录标记不是普通文件: %s", path)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != uint32(os.Geteuid()) {
+		return customStorageMarker{}, fmt.Errorf("自定义目录标记所属用户不匹配: %s", path)
+	}
+	var m customStorageMarker
+	if err := store.ReadJSON(path, &m); err != nil {
+		return customStorageMarker{}, fmt.Errorf("自定义目录标记读取失败: %w", err)
+	}
+	if m.Root != "" && m.Root != canonicalRoot(p.Root) {
+		return customStorageMarker{}, fmt.Errorf("自定义目录标记属于别的目录 %s", m.Root)
+	}
+	return m, nil
+}
+
+// customMarkerState 是标记文件的三种状态（A6-P1-5）：缺失与损坏必须
+// 分开——标记是 fail-closed 安全信号，“文件存在但读不出来”时安全
+// 默认是“当作有标记、拒绝认领”，绝不能像 1.0.109 那样吞掉当成没标记。
+type customMarkerState int
+
+const (
+	markerAbsent  customMarkerState = iota // 标记文件根本不存在：确实没设过自定义目录
+	markerPresent                          // 标记存在且内容有效
+	markerBad                              // 标记文件存在但不可读/内容无效：fail-closed
+)
+
+// lookupCustomStorageMarker 区分“没有标记”与“标记存在但损坏”：
+// absent 时返回空标记与 nil 错误；present 时返回标记内容；bad 时
+// 返回的 error 里带标记文件路径与损坏原因，供调用方 fail-closed
+// 报错（指明标记路径与 storage set 指引）或自愈重写。
+func lookupCustomStorageMarker(p Paths) (customStorageMarker, customMarkerState, error) {
+	path, err := currentCustomStorageMarkerFile(p)
+	if err != nil {
+		return customStorageMarker{}, markerBad, err
+	}
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return customStorageMarker{}, markerAbsent, nil
+	} else if err != nil {
+		return customStorageMarker{}, markerBad, fmt.Errorf("自定义目录标记不可用 %s: %w", path, err)
+	}
+	m, err := readCustomStorageMarker(p)
+	if err != nil {
+		return customStorageMarker{}, markerBad, fmt.Errorf("自定义目录标记已损坏/不可读 %s: %w", path, err)
+	}
+	if m.StorageDir == "" {
+		return customStorageMarker{}, markerBad, fmt.Errorf("自定义目录标记已损坏/不可读 %s：内容里没有自定义目录", path)
+	}
+	return m, markerPresent, nil
+}
+
 // storageLocatorBackup 是备份文件的内容：定位本身 + 它属于哪个 Root，
 // 读备份时双重核对（文件名已按 Root 区分，这里再验一次）。
 type storageLocatorBackup struct {

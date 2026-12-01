@@ -466,8 +466,11 @@ func TestAdoptAppsOnlyWhenRestartEnabled(t *testing.T) {
 	})
 	if err := d.mutate(func(c *Config) error {
 		c.Services = append(c.Services,
-			Service{ID: "appon", Name: "开", Kind: "app", Exe: "start.sh", Match: "sleep 30173", Restart: true},
+			Service{ID: "appon", Name: "开", Kind: "app", Exe: "start.sh", Match: "sleep 30173", Auto: true, Restart: true},
 			Service{ID: "appoff", Name: "关", Kind: "app", Exe: "start.sh", Match: "sleep 30173", Restart: false},
+			// 1.0.110（A6-P2-11，audit #4 G-P2-16）：开了崩溃重启但没开
+			// 自启的应用也不认领——用户从没让守护进程管它。
+			Service{ID: "appnoauto", Name: "没自启", Kind: "app", Exe: "start.sh", Match: "sleep 30173", Restart: true},
 		)
 		return nil
 	}); err != nil {
@@ -480,12 +483,16 @@ func TestAdoptAppsOnlyWhenRestartEnabled(t *testing.T) {
 	d.adoptApps()
 	d.mu.Lock()
 	on, off := d.desired["appon"], d.desired["appoff"]
+	noauto := d.desired["appnoauto"]
 	d.mu.Unlock()
 	if !on {
 		t.Error("开启了崩溃重启的应用，守护进程接管时应该标记为期望运行")
 	}
 	if off {
 		t.Error("没开崩溃重启的应用不应该被标记")
+	}
+	if noauto {
+		t.Error("没开自启的应用不应该被标记（A6-P2-11）")
 	}
 }
 

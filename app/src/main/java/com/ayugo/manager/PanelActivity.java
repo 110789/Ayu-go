@@ -161,13 +161,26 @@ public class PanelActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 // A7-P2-16：非面板 origin 的 http(s) 链接走外部浏览器打开，
                 // 面板内只留同站跳转。返回键行为不动（1.0.85 起返回即退出面板）。
-                // 非 http(s)（如 tel:/mailto:）与相对链接不拦截，留给 WebView/系统处理。
+                // J9-P2-8：非 http(s)（tel:/mailto: 等）不能返回 false 交给
+                // WebView——它处理不了，会报 ERR_UNKNOWN_URL_SCHEME、主 frame
+                // 错误页把面板顶掉；有处理程序就发 ACTION_VIEW，没处理程序才 toast。
+                // 只有 WebView 真能处理的（scheme 为空的相对链接）才返回 false。
                 if (request == null || request.getUrl() == null) return false;
                 Uri link = request.getUrl();
                 String scheme = link.getScheme();
-                if (scheme == null
-                        || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
-                    return false;
+                if (scheme == null) return false;
+                if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_VIEW, link);
+                        if (intent.resolveActivity(getPackageManager()) != null) {
+                            startActivity(intent);
+                        } else {
+                            toast("没有能打开这个链接的应用");
+                        }
+                    } catch (Exception e) {
+                        toast("打不开这个链接");
+                    }
+                    return true;
                 }
                 if (isSameOrigin(link)) return false; // 同站留在 WebView 里
                 try {

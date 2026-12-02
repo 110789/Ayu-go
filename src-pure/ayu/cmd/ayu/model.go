@@ -136,8 +136,8 @@ type Service struct {
 	Env            []string `json:"env,omitempty"`
 }
 
-// validIcon 校验服务图标名（1.0.74 起，1.0.76 扩到 37 个内置图标）：""=自动，"none"=无图标，
-// 其余只能是 App 内置的图标名或 "letter"（首字母）。
+// validIcon 校验服务/任务图标名（1.0.74 起，1.0.76 扩到 37 个内置图标，1.0.130
+// 再扩 59 个）：""=自动，"none"=无图标，其余只能是 App 内置的图标名或 "letter"（首字母）。
 func validIcon(icon string) bool {
 	switch icon {
 	case "", "none", "letter",
@@ -146,7 +146,18 @@ func validIcon(icon string) bool {
 		"chat", "mail", "bell", "phone",
 		"music", "play", "image", "mic", "headphones",
 		"term", "gear", "slider", "wrench", "chip", "battery", "clock",
-		"spark", "robot", "star", "bookmark", "home":
+		"spark", "robot", "star", "bookmark", "home",
+		// 1.0.130 新增 59 个：五大官方 logo 类 + 代理/去广告/脚本/媒体/设备/生活类。
+		"singbox", "mihomo", "adguard", "substore", "magpie",
+		"tunnel", "proxy", "shieldglobe", "vpn", "dns", "globearrow",
+		"block", "megablock", "shieldblock", "filter", "purify", "eyeoff",
+		"code", "scroll", "gearplay", "scriptdoc", "termplay", "fingerprint", "satellite",
+		"film", "tv", "podcast", "camera", "game", "dice", "trophy",
+		"bulb", "thermostat", "smartlock", "heart", "run",
+		"wallet", "card", "chart", "coin",
+		"map", "compass", "plane", "car", "calc", "hammer", "brush", "bug",
+		"note", "book", "doc", "sun", "rain", "snow",
+		"user", "share", "cart", "gift", "tag":
 		return true
 	}
 	return false
@@ -160,6 +171,9 @@ type Task struct {
 	Cmd        string `json:"cmd"`
 	TimeoutSec int    `json:"timeout_sec"`
 	Enabled    bool   `json:"enabled"`
+	// Icon 是任务在 App 里显示的图标名（1.0.130 起，与 Service.Icon 同语义）：
+	// ""=自动按名字推断，"none"=不显示图标只留圆点，其余是内置图标名或 "letter"（首字母）。
+	Icon string `json:"icon,omitempty"`
 	// CreatedUnix 是任务创建时间（秒）：every@ 从未跑过时用它当
 	// 计时锚点，而不是守护进程启动时间 d.boot，否则守护进程一重启
 	// 就从零重新计时、永远等不满间隔。

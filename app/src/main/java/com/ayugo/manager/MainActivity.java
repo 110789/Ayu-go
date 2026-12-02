@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.util.Log;
 import android.animation.ObjectAnimator;
 import android.view.Gravity;
 import android.view.View;
@@ -28,9 +29,21 @@ import org.json.JSONObject;
  */
 public class MainActivity extends Activity {
 
+    private static final String TAG = "Ayu-go";
     private static final String PREFS = "ayu_native";
+    // 1.0.132：即时启动（stale-while-revalidate）——上次 live 报告的缓存文件
+    //（App 私有目录），下次冷启动先画它，再等 live 报告来替换。
+    private static final String LAST_REPORT_FILE = "last_report.json";
     public static final String BOOT_BIN = "/data/local/tmp/Ayu-go";
     private static final String BOOT_SCRIPT = "/data/adb/service.d/ayu-go.sh";
+    // J9-P2-2：AddServiceActivity 的重启线程完成时置位（成功或失败都置，
+    // 值为完成时的时间戳）；onResume 收到就清掉并刷新到最终态。8 秒延时
+    // 刷新仍保留作兜底。
+    public static volatile long restartCompletedAt = 0;
+    // J9-P2-4：开机二进制同步互斥（MainActivity 与 UpgradeReceiver 共用静态
+    // 方法，锁也共用）：已有同步在跑时后来者直接跳过，别两个线程同时 cp 到 BOOT_BIN。
+    private static final java.util.concurrent.atomic.AtomicBoolean bootSyncRunning =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private volatile DaemonClient client;
     private String rootDir = "";
@@ -81,7 +94,8 @@ public class MainActivity extends Activity {
     // 用户对守护进程的意图（开关的真实位置）：开=true、关=false。
     // bootstrap 进行中用户拨了关，成功回调看到它就不会再把开关推回开，
     // 而是把刚连上的守护进程直接退出。默认 true：启动时就要拉起守护进程。
-    private boolean daemonWanted = true;
+    // volatile：quit 线程发命令前要紧贴着重读它（J9-P2-1），不能读到旧值。
+    private volatile boolean daemonWanted = true;
     private TextView autostartStatus;
     private boolean autostartBusy = false;
     private boolean suppressAutostartSwitch = false;
@@ -93,11 +107,46 @@ public class MainActivity extends Activity {
     private volatile boolean pendingBootstrap = false;
     private volatile String pendingBootstrapRoot = null;
     private volatile boolean pendingBootstrapQuiet = false;
+    // J9-P2-11/O-4：排队的 bootstrap 是不是 onResume 的静默重试——在途尝试
+    // 已失败时，静默重试的排队项直接丢掉，不背靠背再跑一轮；显式请求照常跑。
+    private volatile boolean pendingBootstrapSilentRetry = false;
+    // J9-P2-11/O-4：下一次 bootstrap() 是不是 onResume 的静默重试（调用方
+    // 在调 bootstrap 之前置位，bootstrap 入口处取走）。
+    private volatile boolean nextSilentRetry = false;
+    // J9-P2-11/O-4：上次静默重试失败的时间（毫秒）；5 分钟内失败过，
+    // onResume 就跳过这次静默重连。显式点重试不受它管。
+    private volatile long lastSilentRetryFailedAt = 0;
+    private static final long SILENT_RETRY_BACKOFF_MS = 5 * 60 * 1000;
+    // J9-P2-9：最近一次报告里的 alarm_dead（守护进程告警循环已死）。
+    private boolean alarmDead = false;
     private volatile boolean refreshRunning = false;
     private int refreshFailCount = 0; // J-P1-10：连续刷新失败计数
     // 1.0.66：当前展开操作按钮的服务 id（同一时间只展开一张卡）；null = 全部收起。
     // renderServices() 每次刷新重建视图，展开状态靠这个字段留住，不随刷新丢掉。
     private String expandedSvcId = null;
+    // 1.0.131：服务卡片长按拖拽排序。列表是 ScrollView + LinearLayout，
+    // 没有 RecyclerView/ItemTouchHelper，拖拽全手写：图标上的长按接管手势，
+    // 卡片跟手指走、别的卡片平移让出落点，松手后把全量顺序发给守护进程。
+    private android.widget.ScrollView mainScroll;
+    private boolean svcDragging = false; // 正在拖某一行
+    private boolean dragPending = false; // 手指按在图标上、还在等长按超时
+    private LinearLayout dragCard = null; // 正在拖的卡片（servicesContainer 的孩子）
+    private LinearLayout dragSec = null; // 正在拖的卡片里的 sec（清 pressed 状态用）
+    private java.util.ArrayList<android.view.View> dragCards = null; // 拖起时的可见卡片（按显示顺序）
+    private java.util.ArrayList<String> dragVisibleIds = null; // 与 dragCards 对应的服务 id
+    private int dragFromIndex = -1; // 拖起时的位置
+    private int dragTargetIndex = -1; // 当前手指位置对应的落点
+    private float dragDownRawX = 0f; // 按下时手指的 rawX（算 touch slop 用）
+    private float dragDownRawY = 0f; // 按下时手指的 rawY
+    private float dragLastRawY = 0f; // 待长按期间最后一次 MOVE 的 rawY（长按那一刻当起点，卡片不跳）
+    private float dragStartTransY = 0f; // 拖起时卡片已有的 translationY（正常是 0）
+    private LinearLayout dragPendingCard = null; // 待长按的卡片
+    private LinearLayout dragPendingSec = null; // 待长按的卡片里的 sec
+    private String dragPendingId = null; // 待长按的服务 id
+    private final Runnable dragLongPressRunnable = () -> {
+        if (!dragPending || dragPendingCard == null) return;
+        startSvcDrag();
+    };
     // 1.0.69：主线程 Handler（开关拨动后延时发命令用；不能用开关自己的 postDelayed，
     // 列表重建时开关会被 detach、回调会被取消，命令就永远发不出去了）。
     private final android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -181,7 +230,7 @@ public class MainActivity extends Activity {
         // 1.0.113：FAB 显隐改回方向式（下滑隐藏、上滑显示）：整页共用一个 ScrollView，
         // 三页都在里面；设置页本来就不显示 FAB，滚动回调里直接跳过（onMainScroll 里判）。
         // minSdk 26，setOnScrollChangeListener（API 23+）不用再判版本。
-        android.widget.ScrollView mainScroll = findViewById(R.id.main_scroll);
+        mainScroll = findViewById(R.id.main_scroll); // 1.0.131：字段，供拖拽时禁滚动与 auto-scroll 用
         if (mainScroll != null) {
             mainScroll.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) ->
                     onMainScroll(scrollY, oldScrollY));
@@ -244,7 +293,11 @@ public class MainActivity extends Activity {
 
         showTab(currentTab);
         if (daemonWanted) {
-            bootstrap();
+            // 1.0.132：即时启动（stale-while-revalidate）——先画上次存下的报告缓存，
+            // 再静默 bootstrap；live 报告一到就替换缓存内容。没缓存/缓存坏了时
+            // renderLastReport 返回 false，照旧走不静默的 bootstrap（显示“正在连接守护进程…”）。
+            boolean cached = renderLastReport();
+            bootstrap(null, cached);
         } else {
             // 开关留在关：不拉守护进程，直接显示“已退出”，别白白走一轮 su 拉起 + quit。
             String dir = rootDir.isEmpty() ? DaemonManager.FIXED_ROOT : rootDir;
@@ -263,6 +316,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // J9-P2-2：AddServiceActivity 的重启线程已完成（成功或失败）：
+        // 清掉信号，立即刷一次到最终态——慢于 8 秒的重启不再只靠延时刷新。
+        if (restartCompletedAt != 0) {
+            restartCompletedAt = 0;
+            if (client != null) refreshReport(false);
+        }
         // A8-P1-2：从 AddServiceActivity 点“立即重启”回来时，重启还在
         // 后台跑；先立即刷一次（旧状态），再 8 秒后补刷一次，重启完成
         // 后的新状态才能显示出来。restartPending 用完即清。
@@ -276,7 +335,15 @@ public class MainActivity extends Activity {
             // A8-P2-7：1.0.117 拿掉底栏后，Magisk 里授了 root 再回 App
             // 什么也不会发生（以前 onResume 只在 client!=null 时刷新）。
             // 回前台时没连上又想要守护进程，就静默重连一次；不恢复底栏。
-            bootstrap(null, true);
+            // J9-P2-11/O-4：静默重连有退避——上次静默重试 5 分钟内失败过
+            // 就跳过这次，别每次回前台都跑一轮完整 ensureDaemon。
+            // 显式点重试（btnStatusAction）不走这里，不受退避管。
+            if (System.currentTimeMillis() - lastSilentRetryFailedAt < SILENT_RETRY_BACKOFF_MS) {
+                // 退避期内：跳过这次静默重试。
+            } else {
+                nextSilentRetry = true;
+                bootstrap(null, true);
+            }
         }
         refreshNotifyHint();
     }
@@ -417,7 +484,9 @@ public class MainActivity extends Activity {
      *  + 管理目录 + 配置。空值显示“—”。 */
     private void setSettingsDaemon(boolean running, String root, String config) {
         if (settingsDaemonState != null) {
-            settingsDaemonState.setText(running ? "运行中" : "已退出");
+            // J9-P2-9：告警循环死了也要看得见——徽标上直接标出来，别只在日志里。
+            settingsDaemonState.setText(running
+                    ? (alarmDead ? "运行中 · 告警异常" : "运行中") : "已退出");
             settingsDaemonState.setBackgroundResource(running
                     ? R.drawable.bg_pill_running : R.drawable.bg_pill);
             settingsDaemonState.setTextColor(getColor(running
@@ -466,6 +535,8 @@ public class MainActivity extends Activity {
      *  上滚超过 4px 或回到顶部就显示；4px 以内算抖动，不动。
      *  设置页滚动也走这里，updateFabVisibility() 会把它藏掉。 */
     private void onMainScroll(int scrollY, int oldScrollY) {
+        // 1.0.131：拖拽中程序触发的 auto-scroll 不动 FAB（方向状态也不改）。
+        if (svcDragging) return;
         if (currentTab == 2) {
             updateFabVisibility();
             return;
@@ -519,6 +590,10 @@ public class MainActivity extends Activity {
     /** quiet=true 时不弹“正在连接守护进程…”：守护进程开关拨动时开关本身和设置页状态已够说明，
      *  不再多弹一条浮动提示。失败的提示（带重试按钮）不受影响，照常弹。 */
     private void bootstrap(String explicitRoot, boolean quiet) {
+        // J9-P2-11：取走 onResume 置的静默重试标记（只有 onResume 来的才算，
+        // 拨开关的 bootstrap(null, true) 是显式操作，不参与退避/去重）。
+        boolean silentRetry = nextSilentRetry;
+        nextSilentRetry = false;
         // A7-P2-13：in-flight 的 bootstrap 正在跑时不再静默丢掉新请求，
         // 而是把它排队（后来者覆盖先排队的），in-flight 结束后在 finally 里再跑一次。
         if (bootstrapping) {
@@ -528,17 +603,24 @@ public class MainActivity extends Activity {
             pendingBootstrap = true;
             pendingBootstrapRoot = explicitRoot;
             pendingBootstrapQuiet = quiet;
+            pendingBootstrapSilentRetry = silentRetry;
             return;
         }
         bootstrapping = true;
         btnStatusAction.setEnabled(false);
         if (!quiet) showStatus("正在连接守护进程…", false);
         new Thread(() -> {
+            // 单元素数组：catch 里置位、finally 的嵌套 lambda 里读——普通局部变量
+            // 两处赋值后就不是 effectively final，进不了嵌套 lambda。
+            final boolean[] attemptFailed = new boolean[1];
             try {
                 DaemonClient c = DaemonManager.ensureDaemon(MainActivity.this, explicitRoot);
                 JSONObject rep = DaemonManager.lastReport != null
                         ? DaemonManager.lastReport : c.report();
                 Models.Report parsed = Models.Report.from(rep);
+                // 1.0.132：live 报告到手就存一份（工作线程里写，几 KB，不拖 live 路径），
+                // 下次冷启动先画它。
+                saveLastReport(rep.toString());
                 String migratedFrom = DaemonManager.lastMigrationFrom;
                 String migrateNote = DaemonManager.lastMigrationNote;
                 UiHelper.runOnUiSafe(this, () -> {
@@ -561,6 +643,10 @@ public class MainActivity extends Activity {
                     }
                 });
             } catch (Exception e) {
+                attemptFailed[0] = true;
+                // J9-P2-11：静默重试失败了就记下时间，下次 onResume 在 5 分钟
+                // 退避期内不再重连；显式 bootstrap 的失败不记（用户点了重试就照跑）。
+                if (silentRetry) lastSilentRetryFailedAt = System.currentTimeMillis();
                 String msg = e.getMessage();
                 // 起不来时再查一次 root：没 root 才按没 root 的口径提示，
                 // 平时启动不为这个单独调一次 su。
@@ -593,18 +679,71 @@ public class MainActivity extends Activity {
                 bootstrapping = false;
                 // A7-P2-13：finally 在工作线程里，跑排队的 bootstrap 须回主线程
                 //（bootstrap 会碰 btnStatusAction / showStatus）。
+                final boolean failed = attemptFailed[0];
                 UiHelper.runOnUiSafe(this, () -> {
                     btnStatusAction.setEnabled(true);
                     if (pendingBootstrap) {
+                        // J9-P2-11：在途尝试已失败时，静默路径排队的重试直接丢掉，
+                        // 别背靠背再跑一轮完整 ensureDaemon；显式请求照常跑。
+                        if (failed && pendingBootstrapSilentRetry) {
+                            pendingBootstrap = false;
+                            pendingBootstrapRoot = null;
+                            pendingBootstrapSilentRetry = false;
+                            return;
+                        }
                         pendingBootstrap = false;
                         String queuedRoot = pendingBootstrapRoot;
                         boolean queuedQuiet = pendingBootstrapQuiet;
                         pendingBootstrapRoot = null;
+                        pendingBootstrapSilentRetry = false;
                         bootstrap(queuedRoot, queuedQuiet);
                     }
                 });
             }
         }).start();
+    }
+
+    // ---------- 即时启动：上次报告的缓存读写（1.0.132） ----------
+
+    /** 存一份 live 报告的原始 JSON 到 last_report.json。只在 bootstrap/refresh
+     *  的工作线程里调，文件很小（几 KB）；写失败就静默丢掉——下次启动当没有缓存，
+     *  live 路径不受影响。 */
+    private void saveLastReport(String json) {
+        if (json == null || json.isEmpty()) return;
+        try {
+            java.io.File f = new java.io.File(getFilesDir(), LAST_REPORT_FILE);
+            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f)) {
+                fos.write(json.getBytes("UTF-8"));
+            }
+        } catch (Exception ignored) {
+            // 缓存写失败不影响 live 路径。
+        }
+    }
+
+    /** 冷启动时读缓存并纯 UI 渲染（不碰 client、不发 IPC）。成功返回 true，
+     *  文件不存在/损坏/解析失败返回 false，调用方照旧走不静默的 bootstrap。 */
+    private boolean renderLastReport() {
+        try {
+            java.io.File f = new java.io.File(getFilesDir(), LAST_REPORT_FILE);
+            if (!f.exists()) return false;
+            String json;
+            try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+                byte[] buf = new byte[(int) f.length()];
+                int read = 0;
+                while (read < buf.length) {
+                    int n = fis.read(buf, read, buf.length - read);
+                    if (n < 0) break;
+                    read += n;
+                }
+                json = new String(buf, 0, read, "UTF-8");
+            }
+            Models.Report rep = Models.Report.from(new JSONObject(json));
+            applyCachedReport(rep);
+            return true;
+        } catch (Exception ignored) {
+            // 缓存损坏/解析失败：静默忽略，走原来的连接中界面。
+            return false;
+        }
     }
 
     private void refreshReport(boolean toastOnFail) {
@@ -618,7 +757,11 @@ public class MainActivity extends Activity {
         refreshRunning = true;
         new Thread(() -> {
             try {
-                Models.Report rep = Models.Report.from(c.report());
+                JSONObject repJson = c.report();
+                Models.Report rep = Models.Report.from(repJson);
+                // 1.0.132：live 报告到手就存一份（工作线程里写，几 KB，不拖 live 路径），
+                // 下次冷启动先画它。
+                saveLastReport(repJson.toString());
                 refreshFailCount = 0;
                 UiHelper.runOnUiSafe(this, () -> applyReport(rep));
             } catch (Exception e) {
@@ -641,7 +784,31 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    /** live 报告（bootstrap / refresh 成功）入口：渲染 + 客户端相关的收尾。
+     *  客户端收尾只走这里——daemon 不想要时发 quit、上一轮被挡掉的刷新补刷一次；
+     *  缓存渲染走 applyCachedReport，绝不碰 client。 */
     private void applyReport(Models.Report rep) {
+        // 用户在连接过程中就把开关拨到关了：刚连上的守护进程直接退出，开关保持关。
+        // 刷新（refreshReport）也会走到这里，逻辑一样：不要无条件把开关推回开。
+        // 先把 client 摘下来再渲染，quit 线程随后按它发命令（见 quitDaemonClient）。
+        DaemonClient quitTarget = null;
+        if (!daemonWanted && client != null) {
+            quitTarget = client;
+            client = null;
+        }
+        renderReport(rep);
+        if (quitTarget != null) quitDaemonClient(quitTarget);
+        // 1.0.70：上一轮刷新被挡掉过，补刷一次（B9）。
+        if (pendingRefresh) {
+            pendingRefresh = false;
+            refreshReport(false);
+        }
+    }
+
+    /** 纯 UI 渲染：pill 数字、状态卡、设置页守护进程行、服务/任务列表。
+     *  不碰 client、不发任何 IPC——live 渲染（applyReport）与缓存渲染
+     *  （applyCachedReport）共用这一份代码。 */
+    private void renderReport(Models.Report rep) {
         report = rep;
         int running = 0;
         for (Models.Svc s : rep.services) if (s.running) running++;
@@ -653,61 +820,72 @@ public class MainActivity extends Activity {
         if (!etInterval.hasFocus()) etInterval.setText(String.valueOf(rep.checkSec));
         lastConfigPath = rep.configPath;
         if (!daemonWanted) {
-            // 用户在连接过程中就把开关拨到关了：刚连上的守护进程直接退出，开关保持关。
-            // 刷新（refreshReport）也会走到这里，逻辑一样：不要无条件把开关推回开。
-            DaemonClient c = client;
-            client = null;
+            // 用户在连接过程中就把开关拨到关了：界面显示“已退出”，开关保持关；
+            // 发 quit 的收尾在 applyReport 里（quitDaemonClient），这里只做纯 UI。
             setDaemonSwitch(false);
             setKsuStatus(2, "守护进程已退出");
             setSettingsDaemon(false, rep.root, lastConfigPath);
             showStatus("守护进程已退出，打开设置页的守护进程开关可以重新拉起。", false);
-            if (c != null) {
-                new Thread(() -> {
-                    // 执行前复核：用户拨关后又立刻拨回开、bootstrap 已重连时，
-                    // 这条旧 quit 不能杀掉刚拉起的守护进程。
-                    if (daemonWanted || client != null) return;
-                    // A8-P2-8：quit 失败不能当成已退出——ping 核实一次。
-                    // 还活着：开关推回开（守护进程实际还在跑）、提示重试；
-                    // 下次回前台时 onResume 会静默重连（A8-P2-7）。
-                    // 结构限制：上面已同步把界面清成“已退出”，这条失败路
-                    // 径只能靠 toast 纠正，不能把“已退出”再无声改回去。
-                    boolean dead = false;
-                    try { c.cmd("quit"); dead = true; } catch (Exception ignored) {}
-                    if (!dead) {
-                        boolean alive = false;
-                        try { c.ping(); alive = true; } catch (Exception ignored2) {}
-                        dead = !alive;
-                    }
-                    if (!dead) {
-                        UiHelper.runOnUiSafe(this, () -> {
-                            daemonWanted = true;
-                            setDaemonSwitch(true);
-                            toast("退出失败，请重试");
-                        });
-                    }
-                }).start();
-            }
         } else {
-            // 1.0.122：副标题两行带图标（B2 预览）——第一行 PID / 内存值，第二行启用的定时任务数；
+            // J9-P2-9：守护进程的 alarm_dead 健康信号——告警循环死了要看得见：
+            // 每次报告都记一条日志，设置页守护进程徽标上也标出来（见 setSettingsDaemon）。
+            alarmDead = rep.alarmDead;
+            if (alarmDead) Log.w(TAG, "alarm_dead=true：守护进程告警循环已死，定时唤醒可能不触发");
+            // 1.0.122：副标题两行带图标（B2 预览）——第一行 PID / 内存值，第二行在运行的定时任务数；
             // 1.0.123：第一行去掉“内存”二字（内存条图标已表意），真机上原先“内存 9.6 MB”会换行、MB 掉到第二行。
             // 旧前缀文案已删。读不到 PID（老守护进程还没替换）时只隐藏第一行，不显示 0。
             setKsuStatus(1, "");
-            int enabledTasks = 0;
-            for (Models.Task t : rep.tasks) if (t.enabled) enabledTasks++;
+            // J9-P2-5：“在运行”就数真正 running 的任务，别数已启用的——daily 任务
+            // 闲着时也被算成“在运行”，卡片大半天都在显示不真实的状态。
+            int runningTasks = 0;
+            for (Models.Task t : rep.tasks) if (t.running) runningTasks++;
             if (ksuStatusPid != null) ksuStatusPid.setText("PID " + rep.daemonPid);
             if (ksuStatusMem != null) ksuStatusMem.setText(Models.fmtMem(rep.daemonMemKb));
-            if (ksuStatusTasks != null) ksuStatusTasks.setText("定时任务 " + enabledTasks + " 个在运行");
+            if (ksuStatusTasks != null) ksuStatusTasks.setText("定时任务 " + runningTasks + " 个在运行");
             if (ksuStatusRow1 != null) ksuStatusRow1.setVisibility(rep.daemonPid > 0 ? View.VISIBLE : View.GONE);
             setDaemonSwitch(true);
             setSettingsDaemon(true, rep.root, rep.configPath);
         }
         renderServices();
         renderTasks();
-        // 1.0.70：上一轮刷新被挡掉过，补刷一次（B9）。
-        if (pendingRefresh) {
-            pendingRefresh = false;
-            refreshReport(false);
-        }
+    }
+
+    /** applyReport 里 !daemonWanted 分支的 quit 收尾（原样抽出）：对刚连上的
+     *  守护进程发 quit；quit 失败时 ping 核实一次，还活着就把开关推回开并提示重试。 */
+    private void quitDaemonClient(DaemonClient c) {
+        new Thread(() -> {
+            // 执行前复核：用户拨关后又立刻拨回开、bootstrap 已重连时，
+            // 这条旧 quit 不能杀掉刚拉起的守护进程。
+            if (daemonWanted || client != null) return;
+            // A8-P2-8：quit 失败不能当成已退出——ping 核实一次。
+            // 还活着：开关推回开（守护进程实际还在跑）、提示重试；
+            // 下次回前台时 onResume 会静默重连（A8-P2-7）。
+            // 结构限制：renderReport 已同步把界面清成“已退出”，这条失败路
+            // 径只能靠 toast 纠正，不能把“已退出”再无声改回去。
+            boolean dead = false;
+            // J9-P2-1：发 quit 紧贴着再查一次——线程启动后用户可能
+            // 已拨回开、新 bootstrap 已复用同一个守护进程连上。
+            if (daemonWanted || client != null) return;
+            try { c.cmd("quit"); dead = true; } catch (Exception ignored) {}
+            if (!dead) {
+                boolean alive = false;
+                try { c.ping(); alive = true; } catch (Exception ignored2) {}
+                dead = !alive;
+            }
+            if (!dead) {
+                UiHelper.runOnUiSafe(this, () -> {
+                    daemonWanted = true;
+                    setDaemonSwitch(true);
+                    toast("退出失败，请重试");
+                });
+            }
+        }).start();
+    }
+
+    /** 1.0.132：缓存渲染——只走纯 UI 的 renderReport，绝不碰 client、绝不发 IPC；
+     *  live 报告一到，bootstrap/refresh 的 applyReport 会把它替换掉。 */
+    private void applyCachedReport(Models.Report rep) {
+        renderReport(rep);
     }
 
     // ---------- 服务卡片 ----------
@@ -717,6 +895,9 @@ public class MainActivity extends Activity {
     }
 
     private void renderServices(boolean isHeal) {
+        // 1.0.131：重建会销毁正在拖的卡片视图，先把拖拽/待长按状态清掉
+        //（不发命令、不改顺序；界面按原顺序重建，这次拖拽就当没发生）。
+        if (svcDragging || dragPending) cancelSvcDragState();
         servicesContainer.removeAllViews();
         if (report == null || report.services.isEmpty()) {
             servicesContainer.addView(simpleText("暂无服务"));
@@ -736,6 +917,7 @@ public class MainActivity extends Activity {
             card.setBackgroundResource(R.drawable.bg_glass_card);
             card.setElevation(0f);
             card.setPadding(dp(20), dp(14), dp(20), dp(14));
+            card.setTag(s.id); // 1.0.131：拖拽时按 tag 认出可见卡片的服务 id
             card.addView(serviceSection(s));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -792,8 +974,9 @@ public class MainActivity extends Activity {
         return c;
     }
 
-    /** 服务行最前面的图标（1.0.74 起，方案 A）：44dp 圆角图标 + 右下角 13dp 状态小点
-     *  （小点带一圈卡片底色的描边，和图标底分开）；停了的服务图标变灰 + 灰点。
+    /** 服务行最前面的图标（1.0.74 起，方案 A；1.0.130 起方向 A）：44dp 圆角图标 + 右下角 13dp 状态小点
+     *  （小点带一圈卡片底色的描边，和图标底分开）；停了的服务整块变灰 + 灰点。
+     *  方向 A：实色主色底 + 白字形（SvcIcon.tileView）；官方 logo 是淡底、不染色；
      *  图标是 "none" 时退回原来的 12dp 圆点；"letter" 时圆角底里放服务名首字母。 */
     private View svcIconView(Models.Svc s) {
         String icon = SvcIcon.resolve(s);
@@ -811,43 +994,14 @@ public class MainActivity extends Activity {
             dot.setLayoutParams(dotp);
             return dot;
         }
-        android.widget.FrameLayout wrap = new android.widget.FrameLayout(this);
+        // 方向 A 图标块（实色底 + 白字形 / 官方 logo 淡底不染色 / letter 实色底 + 白字），
+        // 再在右下角叠一个状态小点。名字空时用标识当 letter 的字（同 SvcIcon.letter）。
+        String letterName = (s.name == null || s.name.trim().isEmpty()) ? s.id : s.name;
+        android.widget.FrameLayout wrap =
+                (android.widget.FrameLayout) SvcIcon.tileView(this, icon, letterName, 44, s.running);
         LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(dp(44), dp(44));
         wp.setMargins(0, 0, dp(12), 0);
         wrap.setLayoutParams(wp);
-        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-        bg.setCornerRadius(dp(13));
-        if ("letter".equals(icon)) {
-            bg.setColor(s.running ? SvcIcon.letterColor(this, s) : getColor(R.color.dot_stopped));
-        } else {
-            bg.setColor(s.running ? getColor(SvcIcon.bgRes(icon)) : getColor(R.color.svc_icon_stopped_bg));
-        }
-        wrap.setBackground(bg);
-        if ("letter".equals(icon)) {
-            TextView tv = new TextView(this);
-            tv.setText(SvcIcon.letter(s));
-            tv.setTextSize(20);
-            tv.setTypeface(null, android.graphics.Typeface.BOLD);
-            tv.setTextColor(0xffffffff);
-            tv.setGravity(Gravity.CENTER);
-            android.widget.FrameLayout.LayoutParams tp = new android.widget.FrameLayout.LayoutParams(
-                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT);
-            tv.setLayoutParams(tp);
-            wrap.addView(tv);
-        } else {
-            ImageView iv = new ImageView(this);
-            iv.setImageResource(SvcIcon.drawable(icon));
-            iv.setColorFilter(s.running ? getColor(SvcIcon.tintRes(icon)) : getColor(R.color.dot_stopped),
-                    android.graphics.PorterDuff.Mode.SRC_IN);
-            int pad = dp(9);
-            iv.setPadding(pad, pad, pad, pad);
-            android.widget.FrameLayout.LayoutParams ip = new android.widget.FrameLayout.LayoutParams(
-                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT);
-            iv.setLayoutParams(ip);
-            wrap.addView(iv);
-        }
         View badge = new View(this);
         android.graphics.drawable.GradientDrawable badgeBg = new android.graphics.drawable.GradientDrawable();
         badgeBg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
@@ -877,6 +1031,8 @@ public class MainActivity extends Activity {
             expandedSvcId = s.id.equals(expandedSvcId) ? null : s.id;
             renderServices();
         });
+        // 1.0.131：长按图标拖拽排序（见 onSvcCardTouch）：触摸监听只在
+        // “按下时落在图标上”才接管手势，其余一律放行，点按展开不受影响。
 
         // 第一行（1.0.74 起方案 A）：图标（圆角 + 右下角状态小点）+ 名字 + 守护/自启蓝标签 + 右边开关。
         // 标签只在开启时显示（守护 = restart 崩溃守护，自启 = auto 开机自启）；不加展开箭头，点卡片本身展开。
@@ -885,7 +1041,10 @@ public class MainActivity extends Activity {
         row.setLayoutParams(new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.addView(svcIconView(s));
+        // 1.0.131：图标块留着引用，拖拽的命中判断要按它的屏幕位置算。
+        android.view.View iconView = svcIconView(s);
+        row.addView(iconView);
+        sec.setOnTouchListener((v, ev) -> onSvcCardTouch(sec, iconView, s.id, ev));
         TextView name = new TextView(this);
         name.setText(s.name);
         name.setTextSize(19);
@@ -998,6 +1157,323 @@ public class MainActivity extends Activity {
         return sec;
     }
 
+    // ---------- 服务卡片长按拖拽排序（1.0.131） ----------
+
+    /** 只取消“等长按”状态（长按还没到、或手指已挪开）：拖拽还没开始，不用复位任何位移。 */
+    private void cancelSvcDragPending() {
+        uiHandler.removeCallbacks(dragLongPressRunnable);
+        dragPending = false;
+        dragPendingCard = null;
+        dragPendingSec = null;
+        dragPendingId = null;
+    }
+
+    /** 拖拽/待长按状态全清零（renderServices 重建视图时调：旧卡片视图马上被销毁，
+     *  不用复位位移；也不发命令——顺序没提交，界面按原顺序重建）。 */
+    private void cancelSvcDragState() {
+        cancelSvcDragPending();
+        svcDragging = false;
+        dragCard = null;
+        dragSec = null;
+        dragCards = null;
+        dragVisibleIds = null;
+        dragFromIndex = -1;
+        dragTargetIndex = -1;
+        if (mainScroll != null) mainScroll.requestDisallowInterceptTouchEvent(false);
+    }
+
+    /** 服务卡片的触摸入口（挂在整张卡片 sec 上）。
+     *  只有“按下时手指落在 44dp 图标块上”才可能进入拖拽——图标是 "none" 时
+     *  只有 12dp 圆点，命中框各向外放 12dp 才够手指按；落在框外一律返回 false，
+     *  点按展开、开关、ScrollView 滚动都不受影响。
+     *  长按超时前手指挪出 touch slop、或抬起、或被 ScrollView 抢走（ACTION_CANCEL），
+     *  都取消待长按，当成一次普通点按；长按一到就进拖拽，此后 MOVE/UP 全吃掉
+     *  （返回 true），sec 的 onClick 收不到 UP，松手不会误触发展开。 */
+    private boolean onSvcCardTouch(LinearLayout sec, android.view.View iconView, String svcId,
+                                   android.view.MotionEvent ev) {
+        int action = ev.getActionMasked();
+        if (svcDragging) {
+            // 拖拽中：这张卡是触摸目标，MOVE/UP/CANCEL 全吃掉；
+            // 第二根手指按到别的卡上也吃掉，别让它点开别的卡或抢走手势。
+            if (action == android.view.MotionEvent.ACTION_MOVE) {
+                onSvcDragMove(ev.getRawY());
+            } else if (action == android.view.MotionEvent.ACTION_UP
+                    || action == android.view.MotionEvent.ACTION_CANCEL) {
+                endSvcDrag();
+            }
+            return true;
+        }
+        switch (action) {
+            case android.view.MotionEvent.ACTION_DOWN: {
+                int[] loc = new int[2];
+                iconView.getLocationOnScreen(loc);
+                int pad = dp(12);
+                boolean inIcon = ev.getRawX() >= loc[0] - pad
+                        && ev.getRawX() <= loc[0] + iconView.getWidth() + pad
+                        && ev.getRawY() >= loc[1] - pad
+                        && ev.getRawY() <= loc[1] + iconView.getHeight() + pad;
+                if (!inIcon) return false;
+                dragPending = true;
+                dragPendingCard = (LinearLayout) sec.getParent();
+                dragPendingSec = sec;
+                dragPendingId = svcId;
+                dragDownRawX = ev.getRawX();
+                dragDownRawY = ev.getRawY();
+                dragLastRawY = ev.getRawY();
+                uiHandler.postDelayed(dragLongPressRunnable,
+                        android.view.ViewConfiguration.getLongPressTimeout());
+                return false;
+            }
+            case android.view.MotionEvent.ACTION_MOVE: {
+                if (!dragPending) return false;
+                dragLastRawY = ev.getRawY();
+                int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+                if (Math.abs(ev.getRawX() - dragDownRawX) > slop
+                        || Math.abs(ev.getRawY() - dragDownRawY) > slop) {
+                    // 还没到长按时间就挪开了：这是滚动或点按，取消待长按。
+                    cancelSvcDragPending();
+                }
+                return false;
+            }
+            case android.view.MotionEvent.ACTION_UP:
+            case android.view.MotionEvent.ACTION_CANCEL: {
+                if (dragPending) cancelSvcDragPending();
+                return false; // 放行：UP 走 onTouchEvent，点按展开照常
+            }
+            default:
+                return false;
+        }
+    }
+
+    /** 长按到了：开始拖拽。 */
+    private void startSvcDrag() {
+        if (!dragPending || dragPendingCard == null || dragPendingId == null) return;
+        // 收集当前可见卡片：servicesContainer 的孩子里带 String tag 的就是服务卡，
+        // “没有正在运行的服务”那行占位文字没 tag，自然跳过。
+        java.util.ArrayList<android.view.View> cards = new java.util.ArrayList<>();
+        java.util.ArrayList<String> ids = new java.util.ArrayList<>();
+        for (int i = 0; i < servicesContainer.getChildCount(); i++) {
+            android.view.View child = servicesContainer.getChildAt(i);
+            Object tag = child.getTag();
+            if (tag instanceof String) {
+                cards.add(child);
+                ids.add((String) tag);
+            }
+        }
+        int from = ids.indexOf(dragPendingId);
+        if (from < 0 || cards.size() < 2 || !cards.contains(dragPendingCard)) {
+            // 只有一张卡、或列表中途被重建：这次长按就当没发生，清掉 pending，
+            // 后面的 UP 正常走点按展开。
+            cancelSvcDragPending();
+            return;
+        }
+        dragCards = cards;
+        dragVisibleIds = ids;
+        dragFromIndex = from;
+        dragTargetIndex = from;
+        dragCard = dragPendingCard;
+        dragSec = dragPendingSec;
+        // 长按那一刻的手指位置当起点（待长按期间手指可能轻微挪动过），卡片不跳。
+        dragDownRawY = dragLastRawY;
+        dragStartTransY = dragCard.getTranslationY();
+        dragPending = false;
+        dragPendingCard = null;
+        dragPendingSec = null;
+        dragPendingId = null;
+        svcDragging = true;
+        // 拖起来：震一下 + 抬起（translationZ + 微微放大），跟手指走；
+        // ScrollView 不再拦截手势（拖拽中不滚动，滚到边沿时由下面的 auto-scroll 代劳）。
+        dragCard.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        dragCard.setTranslationZ(dp(8));
+        dragCard.setScaleX(1.03f);
+        dragCard.setScaleY(1.03f);
+        dragCard.requestDisallowInterceptTouchEvent(true);
+        if (mainScroll != null) mainScroll.requestDisallowInterceptTouchEvent(true);
+    }
+
+    /** 拖拽中手指移动：被拖卡片跟手指走（夹在容器上下沿内），算出落点，
+     *  落点变了就让别的卡片平移让出位置；拖到边沿时 ScrollView 跟着滚一段。 */
+    private void onSvcDragMove(float rawY) {
+        if (!svcDragging || dragCard == null || dragCards == null || dragVisibleIds == null) return;
+        if (mainScroll != null) mainScroll.requestDisallowInterceptTouchEvent(true);
+        float minT = -dragCard.getTop();
+        float maxT = servicesContainer.getHeight() - dragCard.getTop() - dragCard.getHeight();
+        float t = dragStartTransY + (rawY - dragDownRawY);
+        if (t < minT) t = minT;
+        if (t > maxT) t = maxT;
+        dragCard.setTranslationY(t);
+        // 落点：被拖卡片中心压过第几张卡的中心，就插到第几位（按布局中心算，
+        // 别的卡片的 translationY 不参与，避免换位后中心来回跳）。
+        float center = dragCard.getTop() + t + dragCard.getHeight() / 2f;
+        int target = 0;
+        for (int i = 0; i < dragCards.size(); i++) {
+            android.view.View c = dragCards.get(i);
+            if (c == dragCard) continue;
+            float cc = c.getTop() + c.getHeight() / 2f;
+            if (cc < center) target++;
+        }
+        if (target != dragTargetIndex) {
+            dragTargetIndex = target;
+            applySvcDragShifts();
+        }
+        autoScrollForSvcDrag();
+    }
+
+    /** 按当前落点平移别的卡片，让出要落的位置：拖下去时被越过的卡片上移一格，
+     *  拖上来时被越过的卡片下移一格；一格 = 被拖卡片的高度 + 卡间距 12dp。 */
+    private void applySvcDragShifts() {
+        if (dragCards == null || dragCard == null) return;
+        float step = dragCard.getHeight() + dp(12);
+        for (int j = 0; j < dragCards.size(); j++) {
+            android.view.View c = dragCards.get(j);
+            if (c == dragCard) continue;
+            float shift = 0f;
+            if (dragFromIndex < dragTargetIndex) {
+                if (j > dragFromIndex && j <= dragTargetIndex) shift = -step;
+            } else if (dragFromIndex > dragTargetIndex) {
+                if (j >= dragTargetIndex && j < dragFromIndex) shift = step;
+            }
+            c.setTranslationY(shift);
+        }
+    }
+
+    /** 拖到视口上下沿 72dp 内时 ScrollView 每次滚 16dp，手指不用松开就能
+     *  把卡片拖到屏幕外的行。位移按容器坐标算，滚动不影响落点计算。 */
+    private void autoScrollForSvcDrag() {
+        if (mainScroll == null || dragCard == null) return;
+        int[] cardLoc = new int[2];
+        dragCard.getLocationOnScreen(cardLoc);
+        int[] scrollLoc = new int[2];
+        mainScroll.getLocationOnScreen(scrollLoc);
+        int edge = dp(72);
+        int topEdge = scrollLoc[1] + edge;
+        int bottomEdge = scrollLoc[1] + mainScroll.getHeight() - edge;
+        if (cardLoc[1] < topEdge) {
+            mainScroll.scrollBy(0, -dp(16));
+        } else if (cardLoc[1] + dragCard.getHeight() > bottomEdge) {
+            mainScroll.scrollBy(0, dp(16));
+        }
+    }
+
+    /** 松手：没换位就把所有卡片弹回原位、不发命令；换位了就提交新顺序。
+     *  UP 已被触摸监听吃掉，sec 的 onClick 不会触发，不用另设标志位防误触。 */
+    private void endSvcDrag() {
+        if (!svcDragging) return;
+        svcDragging = false;
+        if (mainScroll != null) mainScroll.requestDisallowInterceptTouchEvent(false);
+        android.view.View card = dragCard;
+        LinearLayout sec = dragSec;
+        java.util.ArrayList<android.view.View> cards = dragCards;
+        java.util.ArrayList<String> visibleIds = dragVisibleIds;
+        int from = dragFromIndex, target = dragTargetIndex;
+        dragCard = null;
+        dragSec = null;
+        dragCards = null;
+        dragVisibleIds = null;
+        dragFromIndex = -1;
+        dragTargetIndex = -1;
+        // UP 被触摸监听吃掉了，sec 的 onTouchEvent 没跑到，pressed 不会自己清。
+        if (card != null) card.setPressed(false);
+        if (sec != null) sec.setPressed(false);
+        if (card == null || cards == null || visibleIds == null || target == from || target < 0) {
+            if (cards != null) {
+                for (android.view.View c : cards) {
+                    c.animate().translationY(0f).setDuration(150).start();
+                }
+            }
+            if (card != null) {
+                card.animate().translationZ(0f).scaleX(1f).scaleY(1f).setDuration(150).start();
+            }
+            return;
+        }
+        java.util.ArrayList<String> newVisible = new java.util.ArrayList<>(visibleIds);
+        String moved = newVisible.remove(from);
+        newVisible.add(target, moved);
+        if (!commitSvcReorder(newVisible)) {
+            // 没提交（可见集对不上等）：卡片弹回原位，不发命令。
+            for (android.view.View c : cards) {
+                c.animate().translationY(0f).setDuration(150).start();
+            }
+            card.animate().translationZ(0f).scaleX(1f).scaleY(1f).setDuration(150).start();
+        }
+        // 提交了：commitSvcReorder 里已按新顺序重建列表（重建会清掉拖拽的位移/抬起）。
+    }
+
+    /** 把新的可见顺序映射回全量顺序、发给守护进程；成功返回 true。
+     *  可见列表只是按筛选（运行中/未运行）筛出的子集：被筛掉的服务留在原来
+     *  的槽位不动，可见服务按新顺序填进这些槽位；svc.hide 藏起来的服务同样
+     *  留在原槽位（全量顺序走 report.allServiceIds，见下）。
+     *  例：全量 [A运, B停, C运, D停]，可见运行中 [A, C]，把 C 拖到 A 上面 →
+     *  可见 [C, A] → 全量 [C, B, A, D]。
+     *  发之前先在界面上按新顺序重排（乐观更新），守护进程拒绝时再恢复原顺序
+     *  并只弹一个 toast。 */
+    private boolean commitSvcReorder(java.util.ArrayList<String> newVisible) {
+        if (report == null) return false;
+        // 全量 id：优先用 report.allServiceIds（守护进程配置里的完整顺序，
+        // 含 svc.hide 藏起来的服务——svc.reorder 要求精确全排列，少一个都会被拒；
+        // 它为空时才退回显示用的 report.services）。
+        java.util.ArrayList<String> fullIds = new java.util.ArrayList<>();
+        if (report.allServiceIds != null && !report.allServiceIds.isEmpty()) {
+            fullIds.addAll(report.allServiceIds);
+        } else {
+            for (Models.Svc s : report.services) fullIds.add(s.id);
+        }
+        java.util.HashSet<String> visibleSet = new java.util.HashSet<>(newVisible);
+        java.util.ArrayList<Integer> slots = new java.util.ArrayList<>();
+        for (int i = 0; i < fullIds.size(); i++) {
+            if (visibleSet.contains(fullIds.get(i))) slots.add(i);
+        }
+        if (slots.size() != newVisible.size()) return false; // 可见集对不上（中途刷新过），不动
+        java.util.ArrayList<String> newFull = new java.util.ArrayList<>(fullIds);
+        for (int k = 0; k < slots.size(); k++) newFull.set(slots.get(k), newVisible.get(k));
+        if (newFull.equals(fullIds)) return false; // 映射完没变，不发命令
+        // 乐观更新：按新顺序重排 report.services 并重建列表（重建会清掉拖拽的位移/抬起）。
+        java.util.ArrayList<Models.Svc> prevOrder = new java.util.ArrayList<>(report.services);
+        java.util.HashMap<String, Models.Svc> byId = new java.util.HashMap<>();
+        for (Models.Svc s : report.services) byId.put(s.id, s);
+        java.util.ArrayList<Models.Svc> reordered = new java.util.ArrayList<>();
+        for (String id : newFull) {
+            Models.Svc s = byId.get(id);
+            if (s != null) reordered.add(s);
+        }
+        if (reordered.size() != prevOrder.size()) return false; // id 对不上，不动
+        report.services.clear();
+        report.services.addAll(reordered);
+        renderServices();
+        // 发给守护进程：svc.reorder，data 直接是全量 id 的 JSON 字符串数组
+        //（不是 {"ids": [...]} 对象：Go 侧 cmdReorderServices 按 []string 解析 data，
+        // 对象会报“参数格式错误”；Data 为空时 Go 才改走 Args，App 走 Data 这条路）。
+        // 注意：老守护进程没有这条命令，会回“未知命令: svc.reorder”，同样走拒绝分支恢复。
+        DaemonClient c = client;
+        if (c == null) {
+            report.services.clear();
+            report.services.addAll(prevOrder);
+            renderServices();
+            toast("守护进程还没连上，顺序没存上");
+            return true;
+        }
+        final java.util.ArrayList<String> sendIds = newFull;
+        final java.util.ArrayList<Models.Svc> prev = prevOrder;
+        new Thread(() -> {
+            try {
+                org.json.JSONArray ids = new org.json.JSONArray();
+                for (String id : sendIds) ids.put(id);
+                c.cmdDataArray("svc.reorder", ids);
+                UiHelper.runOnUiSafe(this, () -> refreshReport(false));
+            } catch (Exception e) {
+                UiHelper.runOnUiSafe(this, () -> {
+                    if (report != null) {
+                        report.services.clear();
+                        report.services.addAll(prev);
+                        renderServices();
+                    }
+                    toast("排序没存上，已恢复原顺序：" + e.getMessage());
+                });
+            }
+        }).start();
+        return true;
+    }
+
     // ---------- 任务卡片 ----------
 
     private void renderTasks() {
@@ -1034,10 +1510,15 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView icon = new ImageView(this);
-        icon.setImageResource(R.drawable.ic_clock);
-        icon.setBackgroundResource(R.drawable.bg_icon_square);
-        icon.setPadding(dp(11), dp(11), dp(11), dp(11));
+        // 1.0.130：任务图标（方向 A，44dp 实色底 + 白字形 / 官方 logo 淡底不染色 /
+        // letter 实色底 + 白首字母；""=自动按名字推断首字母；禁用的任务整块变灰）。
+        // 没图标（"none"）时 tileView 返回同尺寸空块，只占位。
+        String taskIcon = SvcIcon.resolveTask(t);
+        if (!"none".equals(taskIcon) && !"letter".equals(taskIcon)
+                && SvcIcon.drawable(taskIcon) == 0) {
+            taskIcon = "letter";
+        }
+        android.view.View icon = SvcIcon.tileView(this, taskIcon, t.name, 44, t.enabled);
         LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(dp(44), dp(44));
         icon.setLayoutParams(ip);
         row.addView(icon);
@@ -1213,6 +1694,7 @@ public class MainActivity extends Activity {
         i.putExtra("dir", t.dir);
         i.putExtra("timeout", t.timeoutSec);
         i.putExtra("enabled", t.enabled);
+        i.putExtra("icon", t.icon); // 1.0.130：编辑时把当前任务图标带过去回填选择器
         startActivity(i);
     }
 
@@ -1303,10 +1785,10 @@ public class MainActivity extends Activity {
         }
         new Thread(() -> {
             try {
-                // A8-P1-3：restart 同步最坏要 17 秒以上，走 60 秒超时；
-                // 其他命令仍走默认 15 秒，别全局抬高。
+                // J9-P2-3：restart 超时按该服务的 stopTimeoutSec 算——
+                // max(60, stopTimeoutSec + 15)；其他命令仍走默认 15 秒，别全局抬高。
                 String msg = "restart".equals(cmd)
-                        ? c.cmdTimeout(cmd, DaemonClient.RESTART_TIMEOUT_SEC, args)
+                        ? c.cmdTimeout(cmd, restartTimeoutSec(args.length > 0 ? args[0] : ""), args)
                         : c.cmd(cmd, args);
                 UiHelper.runOnUiSafe(this, () -> {
                     if (!msg.isEmpty()) toast(msg);
@@ -1323,12 +1805,36 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    /** J9-P2-3：重启超时按服务的 stopTimeoutSec 算：max(60, stopTimeoutSec + 15)。
+     *  守护进程侧最坏耗时约 stopTimeout + 2 秒 + waitReady 10 秒，写死 60 秒时
+     *  stopTimeout 拉大的服务会先超时报假失败、守护进程侧随后却重启成功。
+     *  报告里找不到该服务时用默认 60 秒。 */
+    private int restartTimeoutSec(String svcId) {
+        if (report != null) {
+            for (Models.Svc s : report.services) {
+                if (s.id.equals(svcId)) return Math.max(60, s.stopTimeoutSec + 15);
+            }
+        }
+        return DaemonClient.RESTART_TIMEOUT_SEC;
+    }
+
     private void confirmDeleteService(Models.Svc s) {
+        // 1.0.132：client 还没连上（缓存刚画出来、live 还没到）时不弹确认框，
+        // 直接提示；runCmd 里本来也有同样的 guard，这里提前拦是让用户不用多点一次确认。
+        if (client == null) {
+            toast("守护进程还没连上");
+            return;
+        }
         confirmDelete("确定删除服务「" + s.name + "」的登记吗？（只删登记，不动文件）",
                 () -> runCmd("svc.del", s.id));
     }
 
     private void confirmDeleteTask(Models.Task t) {
+        // 1.0.132：同上，client 没连上时不弹确认框，直接提示。
+        if (client == null) {
+            toast("守护进程还没连上");
+            return;
+        }
         confirmDelete("确定删除任务「" + t.name + "」吗？",
                 () -> runCmd("task.del", t.id));
     }
@@ -1554,6 +2060,78 @@ public class MainActivity extends Activity {
         }
     }
 
+    // 1.0.126：开机二进制自动同步。升级 App 不再靠拨开关才刷新 BOOT_BIN：
+    // 开机自启开着时，若 /data/local/tmp/Ayu-go 的版本不是当前版，就用内嵌
+    // 二进制重拷一份（与 setAutostart(true) 同款步骤，拷完再验一次版本）。
+    // 1.0.129：抽成 MainActivity 与 UpgradeReceiver 共用的静态方法（以 Context
+    // 为参数，用 Context 的 SharedPreferences）：升级完成（MY_PACKAGE_REPLACED）
+    // 与开机（BOOT_COMPLETED）时不用打开 App 也同步。只在 refreshAutostartState
+    // 的后台线程与接收器里调用；没开自启（脚本不存在）或没 root 时静默返回，
+    // 什么都不做；任何异常都自己吞掉，绝不把后台线程炸掉、不阻塞 bootstrap。
+    // J9-P1-2：门改成版本 + SHA256 双认——上次同步的 SHA 还在且文件内容没变
+    // 才零开销跳过；被替换/损坏后 SHA 对不上就重同步（仍零 su 检出）。
+    // J9-P2-4：并发同步互斥——已有同步在跑时后来者直接跳过，别两个线程
+    // 同时 cp 到 BOOT_BIN。J9-P2-10：后台同步失败只记日志，不弹 toast。
+    public static void syncBootBinary(Context ctx) {
+        if (!bootSyncRunning.compareAndSet(false, true)) return;
+        try {
+            syncBootBinaryLocked(ctx);
+        } finally {
+            bootSyncRunning.set(false);
+        }
+    }
+
+    private static void syncBootBinaryLocked(Context ctx) {
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String syncedVersion = prefs.getString("boot_bin_synced_daemon_version", "");
+            String syncedSha = prefs.getString("boot_bin_synced_sha256", "");
+            if (DaemonManager.VERSION.equals(syncedVersion) && !syncedSha.isEmpty()) {
+                String curSha = DaemonManager.sha256File(new java.io.File(BOOT_BIN));
+                if (syncedSha.equals(curSha)) return;
+            }
+            String scriptOut = DaemonManager.runSu("test -x " + BOOT_SCRIPT + " && echo OK", 5);
+            if (scriptOut == null || !scriptOut.contains("OK")) return;
+            String verOut = DaemonManager.runSu(DaemonManager.shellQuote(BOOT_BIN) + " version", 5);
+            if (verOut != null && verOut.contains("Ayu-go " + DaemonManager.VERSION)) {
+                // 已是当前版：版本验过之后才把它的 SHA 记下来，下次门就能认内容，
+                // 不再只认“文件在”。（从 1.0.127/1.0.128 升上来、只记了版本没记
+                // SHA 时也走这里补记。）
+                recordBootBinSynced(prefs);
+                return;
+            }
+            String bin = DaemonManager.extractBinary(ctx);
+            if (bin == null) {
+                Log.w(TAG, "开机二进制同步失败：内嵌二进制解不出来");
+                return;
+            }
+            if (DaemonManager.runSu("cp " + DaemonManager.shellQuote(bin) + " " + BOOT_BIN
+                    + " && chmod 755 " + BOOT_BIN, 10) == null) {
+                Log.w(TAG, "开机二进制同步失败：cp 失败");
+                return;
+            }
+            String verOut2 = DaemonManager.runSu(DaemonManager.shellQuote(BOOT_BIN) + " version", 5);
+            if (verOut2 == null || !verOut2.contains("Ayu-go " + DaemonManager.VERSION)) {
+                Log.w(TAG, "开机二进制同步失败：拷完验版本没过");
+                return;
+            }
+            recordBootBinSynced(prefs);
+        } catch (Exception e) {
+            // 同步只是锦上添花：静默失败，旧开机二进制继续用，不影响本次启动。
+            Log.w(TAG, "开机二进制同步失败：" + e.getMessage());
+        }
+    }
+
+    /** 版本验过之后才记：版本 + 当前 BOOT_BIN 的 SHA256 一起写进 prefs。
+     *  SHA 算不出来时只记版本（下次走版本验过路径补记），不记一条假 SHA。 */
+    private static void recordBootBinSynced(SharedPreferences prefs) {
+        String sha = DaemonManager.sha256File(new java.io.File(BOOT_BIN));
+        SharedPreferences.Editor ed = prefs.edit()
+                .putString("boot_bin_synced_daemon_version", DaemonManager.VERSION);
+        if (sha != null) ed.putString("boot_bin_synced_sha256", sha);
+        ed.apply();
+    }
+
     private void refreshAutostartState() {
         // 正在改开关时别用一轮旧读数把它推回去：等 setAutostart 自己把开关拨到最终位置。
         if (autostartBusy) return;
@@ -1565,6 +2143,9 @@ public class MainActivity extends Activity {
             if (out == null) return;
             boolean script = out.contains("SCRIPT=1");
             boolean bin = out.contains("BIN=1");
+            // 开机自启开着时顺手把开机二进制同步到当前版（1.0.126：以前只在拨开关
+            // 时拷，升级后 /data/local/tmp/Ayu-go 一直停在旧版，实测曾为 2.1.26）。
+            if (script) syncBootBinary(MainActivity.this);
             UiHelper.runOnUiSafe(this, () -> {
                 prefs().edit().putBoolean("autostart_cached", script).apply();
                 suppressAutostartSwitch = true;
@@ -1680,6 +2261,9 @@ public class MainActivity extends Activity {
             // quit 发出去了但桥丢了响应、守护进程实际已死时，ping
             // 不通，同样算死，别把已死的守护进程报成活着。
             boolean dead = false;
+            // J9-P2-1：发 quit 紧贴着再查一次——线程启动后用户可能已拨回开、
+            // 新 bootstrap 已复用同一个守护进程连上，旧 quit 不能杀掉它。
+            if (daemonWanted || client != c) return;
             try { c.cmd("quit"); dead = true; } catch (Exception ignored) {}
             if (!dead) {
                 boolean alive = false;

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 服务图标：地图（1.0.130 起） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M4.8,4.8 H19.2 A1.2,1.2 0 0,1 20.4,6 V18 A1.2,1.2 0 0,1 19.2,19.2 H4.8 A1.2,1.2 0 0,1 3.6,18 V6 A1.2,1.2 0 0,1 4.8,4.8 Z" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M9.6,4.8 V19.2 M15.6,4.8 V19.2" />
+    <path android:fillColor="#000000"
+        android:pathData="M12.6,10.2 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0 M10.8,11.4 H14.4 L12.6,15.6 Z" />
+</vector>

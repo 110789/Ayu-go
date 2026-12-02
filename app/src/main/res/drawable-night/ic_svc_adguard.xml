@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AdGuard 深色版（1.0.130 起）：safari-pinned-tab.svg 透明单色 mask 转矢量，
+     品牌绿 #67B279 着色（取自浅色盾 PNG 主绿色值）；深色下无白底方块，
+     与 drawable/ic_svc_adguard.png 同名，系统深色自动取用本文件 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#67B279" android:fillType="evenOdd"
+        android:pathData="M 12 0 C 15.75 0 20.273 0.861 24 2.754 L 23.994 3.814 C 23.936 8.408 23.115 17.578 12 24 C 0.75 17.502 0.047 8.191 0.006 3.65 L 0 2.754 C 3.727 0.861 8.25 0 12 0 Z M 17.654 6.305 L 17.643 6.305 L 11.836 12.24 L 9.65 9.656 C 8.607 8.467 7.189 9.375 6.855 9.609 L 11.895 15.428 L 18.855 6.205 C 18.346 5.801 17.9 6.082 17.654 6.305 Z" />
+</vector>

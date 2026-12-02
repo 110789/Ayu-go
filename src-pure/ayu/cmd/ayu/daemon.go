@@ -56,6 +56,9 @@ type stateFile struct {
 	// Alerts 是 GaveUp 跃迁时留下的持久告警（服务 ID → 时间+原因），
 	// 只靠 daemon.log 一行会被刷掉，state 里留着，status/report 能看到。
 	Alerts map[string]string `json:"alerts,omitempty"`
+	// Exits 是上次退出原因（服务 ID → 时间+原因），与 Alerts 同款
+	// 持久化：守护进程每次升级都重启，崩溃原因不能跟着丢（G-P2-4）。
+	Exits map[string]string `json:"exits,omitempty"`
 }
 
 type restartInfo struct {
@@ -301,6 +304,12 @@ func (d *Daemon) mutateLocked(fn func(c *Config) error) error {
 	if err := fn(&c); err != nil {
 		return err
 	}
+	// G-P2-2：写盘前先重验存储定位——定位文件运行中被删/被改时，
+	// ConfigFileStrict 会静默回落到默认路径，改动就分叉了；对不
+	// 上就拒绝，别写。
+	if err := verifyStorageLocator(d.paths, c.StorageDir); err != nil {
+		return err
+	}
 	path, err := d.paths.ConfigFileStrict()
 	if err != nil {
 		return err
@@ -327,6 +336,7 @@ func (d *Daemon) currentStateFile() stateFile {
 		Desired:  map[string]bool{},
 		Restarts: map[string]restartInfo{},
 		Alerts:   map[string]string{},
+		Exits:    map[string]string{},
 	}
 	for k, v := range d.procs {
 		st.Procs[k] = v
@@ -343,6 +353,9 @@ func (d *Daemon) currentStateFile() stateFile {
 	for k, v := range d.alerts {
 		st.Alerts[k] = v
 	}
+	for k, v := range d.exits {
+		st.Exits[k] = v
+	}
 	return st
 }
 
@@ -351,7 +364,13 @@ func (d *Daemon) saveState() {
 	defer d.stMu.Unlock()
 	d.mu.Lock()
 	st := d.currentStateFile()
+	storageDir := d.cfg.StorageDir
 	d.mu.Unlock()
+	// G-P2-2：定位丢了就拒绝保存，别把状态写进默认 RunDir。
+	if err := verifyStorageLocator(d.paths, storageDir); err != nil {
+		d.lg.Printf("保存状态已拒绝: %v", err)
+		return
+	}
 	path := d.paths.StateFile()
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
@@ -406,6 +425,10 @@ func (d *Daemon) loadState() {
 		for id, pi := range st.Procs {
 			if procAlive(pi.PID, pi.Start) {
 				d.procs[id] = pi
+				// children 随 procs 一起恢复（G-P1-1）：直系子进程
+				// 的身份与 procs 是同一条，重启后不恢复它，组杀
+				//（killSvc）就找不到组首，多进程服务停不掉。
+				d.children[id] = pi
 				d.desired[id] = true
 			}
 		}
@@ -434,6 +457,16 @@ func (d *Daemon) loadState() {
 			continue
 		}
 		d.alerts[id] = msg
+	}
+	if d.exits == nil {
+		d.exits = map[string]string{}
+	}
+	for id, msg := range st.Exits {
+		// 与 Alerts 同款：只恢复配置里还存在的服务（G-P2-4）。
+		if d.cfg.service(id) == nil {
+			continue
+		}
+		d.exits[id] = msg
 	}
 	for id, ts := range st.Tasks {
 		ts.Running = false
@@ -800,6 +833,8 @@ func (d *Daemon) dispatch(r Request) Response {
 		return d.cmdAddProgram(r)
 	case "svc.del":
 		return d.cmdDelService(d.arg(r, 0))
+	case "svc.reorder":
+		return d.cmdReorderServices(r)
 	case "svc.hide", "svc.show":
 		return d.cmdHide(d.arg(r, 0), r.Cmd == "svc.hide")
 	case "auto":
@@ -915,6 +950,10 @@ func (d *Daemon) reloadConfigFromDisk() error {
 			delete(d.procs, id)
 			delete(d.discovered, id)
 			delete(d.exits, id)
+			// G-P1-1/G-P2-5：与 cmdDelService 对称，children 与
+			// bootDone 也清掉。
+			delete(d.children, id)
+			delete(d.bootDone, id)
 		}
 	}
 	d.mu.Unlock()
@@ -1136,9 +1175,71 @@ func (d *Daemon) cmdDelService(id string) Response {
 	delete(d.alerts, id)
 	delete(d.exits, id)
 	delete(d.discovered, id)
+	// G-P1-1/G-P2-5：children 与 bootDone 对称清掉——不留的话，
+	// 重启后停/删会按旧组首杀进程、开机延迟门会被绕过。
+	delete(d.children, id)
+	delete(d.bootDone, id)
 	d.mu.Unlock()
 	d.saveState()
 	return result("已删除 "+s.Name+"（文件没有动）", err)
+}
+
+// cmdReorderServices 处理 svc.reorder：按给定的完整服务 ID 顺序重排
+// 面板展示顺序（即 cfg.Services 的顺序）。列表可放在 r.Data（JSON 字
+// 符串数组，供 App 走 IPC）或 r.Args（供 CLI 逐个传 ID）；Data 优先。
+// 校验与重排都在 mutate 闭包里对配置副本做，失败时不写盘、不改内存。
+func (d *Daemon) cmdReorderServices(r Request) Response {
+	var ids []string
+	if len(r.Data) > 0 {
+		if err := json.Unmarshal(r.Data, &ids); err != nil {
+			return Response{Msg: "参数格式错误"}
+		}
+	} else {
+		ids = r.Args
+	}
+	if err := d.mutate(func(c *Config) error {
+		return reorderServices(c, ids)
+	}); err != nil {
+		return Response{Msg: err.Error()}
+	}
+	return okMsg("已调整服务顺序")
+}
+
+// reorderServices 按 ids 的顺序重排 c.Services。ids 必须是当前服务
+// ID 的精确全排列：空、重复、未知、缺失都拒绝，不做任何猜测补全。
+func reorderServices(c *Config, ids []string) error {
+	if len(ids) == 0 {
+		return errors.New("服务顺序不能为空")
+	}
+	byID := make(map[string]Service, len(c.Services))
+	for _, s := range c.Services {
+		byID[s.ID] = s
+	}
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			return fmt.Errorf("服务顺序里有重复的服务: %s", id)
+		}
+		seen[id] = true
+		if _, ok := byID[id]; !ok {
+			return fmt.Errorf("没有这个服务: %s", id)
+		}
+	}
+	if len(ids) != len(c.Services) {
+		var missing []string
+		for _, s := range c.Services {
+			if !seen[s.ID] {
+				missing = append(missing, s.ID)
+			}
+		}
+		return fmt.Errorf("服务顺序缺了服务: %s", strings.Join(missing, ", "))
+	}
+	out := make([]Service, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, byID[id])
+	}
+	c.Services = out
+	return nil
 }
 
 func (d *Daemon) cmdHide(id string, hide bool) Response {
@@ -1544,6 +1645,9 @@ func (d *Daemon) report() Report {
 		rep.Alerts = append(rep.Alerts, d.alerts[id])
 	}
 	d.mu.Unlock()
+	// 组展开每份报告只算一次（G-P2-6/O-1）：各服务的 pidsOf 与
+	// servicePIDsFrom 共用这份按 PID 记忆化的 pidsInGroup 结果。
+	groups := groupCache{}
 	for _, s := range cfg.Services {
 		st := SvcStatus{
 			ID: s.ID, Name: s.Name, Kind: s.Kind, Dir: s.Dir, Exe: s.Exe, Args: quoteArgs(s.Args),
@@ -1554,7 +1658,7 @@ func (d *Daemon) report() Report {
 			MaxRestarts: s.MaxRestarts, BackoffMaxSec: s.BackoffMaxSec, StableSec: s.StableSec, StopTimeoutSec: s.StopTimeoutSec,
 			StopSignal: s.StopSignal, StartDelaySec: s.StartDelaySec, Env: s.Env,
 		}
-		pids := d.pidsOf(s)
+		pids := d.pidsOf(s, groups)
 		st.Running = len(pids) > 0
 		st.PIDs = pids
 		if st.Running {
@@ -1567,8 +1671,11 @@ func (d *Daemon) report() Report {
 				}
 			}
 			st.Uptime = int64(up.Seconds())
-			st.PortUp = s.Port > 0 && portUp(s.Port)
-			st.MemKB = d.memFor(s, d.servicePIDsFrom(s, pids))
+			// 展开后的进程集合（组内子进程也算）同时用于内存统计
+			// 与端口归属：监听子进程是组里的一员，端口才算自己的。
+			expanded := d.servicePIDsFrom(s, pids, groups)
+			st.PortUp = s.Port > 0 && portUpFor(s.Port, expanded)
+			st.MemKB = d.memFor(s, expanded)
 		}
 		d.mu.Lock()
 		st.Desired = d.desired[s.ID]
@@ -1580,9 +1687,9 @@ func (d *Daemon) report() Report {
 				st.NextRetry = ri.NextTry.Unix()
 			}
 		}
-		if s.Kind != "app" {
-			st.LastExit = d.exits[s.ID]
-		}
+		// 上次退出原因：reap() 对所有 kind 都记，app 也不例外
+		//（G-P2-3，旧的 kind != "app" 守卫没有注释、直接去掉）。
+		st.LastExit = d.exits[s.ID]
 		events := d.events
 		child, ownChild := d.children[s.ID]
 		pi, tracked := d.procs[s.ID]

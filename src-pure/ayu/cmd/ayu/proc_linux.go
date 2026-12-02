@@ -274,6 +274,199 @@ func scanExes(pids []int) map[int]string {
 	return exes
 }
 
+// normalizeExePath 解析可执行路径里的符号链接（H2）：/proc/<pid>/exe
+// 返回的已是解析后的目标，而配置里可能写着符号链接，两侧必须同样
+// 规范化才比得上；解析失败时退回 Clean 后的原路径。
+func normalizeExePath(p string) string {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved
+	}
+	return filepath.Clean(p)
+}
+
+// scanExe 返回 /proc/<pid>/exe 等于给定可执行文件（两侧符号链接
+// 规范化，H2）的活进程（非僵尸）。守护进程自身与 IPC 桥豁免（H10，
+// 与 scanCmdline 同款规则：exe 是守护进程二进制且 argv[0] 是 Ayu-go）。
+func scanExe(exe string) []int {
+	own, _ := os.Executable()
+	want := normalizeExePath(exe)
+	self := os.Getpid()
+	var out []int
+	for _, pid := range listPIDs() {
+		if pid == self {
+			continue
+		}
+		actual, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/exe")
+		if err != nil {
+			continue
+		}
+		if normalizeExePath(strings.TrimSuffix(actual, " (deleted)")) != want {
+			continue
+		}
+		if own != "" && exeMatches(pid, own) && isDaemonOrBridge(pid) {
+			continue
+		}
+		if st, _, ok := procStat(pid); ok && st != 'Z' {
+			out = append(out, pid)
+		}
+	}
+	return out
+}
+
+// listenPortInodes 返回在给定端口上有 LISTEN socket 的 socket inode：
+// 读 /proc/net/tcp 与 /proc/net/tcp6，状态 0A，任何本地地址都算——
+// 只绑 LAN 地址的监听者对 loopback 拨号不可见（H7），但它照样占着端口。
+// 字段按数据行计：local_address 是第 2 列、state 第 4 列、inode 第 10 列。
+func listenPortInodes(port int) map[uint64]bool {
+	inodes := map[uint64]bool{}
+	for _, path := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			f := strings.Fields(line)
+			if len(f) < 10 || f[3] != "0A" {
+				continue
+			}
+			addr := f[1]
+			i := strings.LastIndexByte(addr, ':')
+			if i < 0 {
+				continue
+			}
+			p, err := strconv.ParseUint(addr[i+1:], 16, 32)
+			if err != nil || int(p) != port {
+				continue
+			}
+			ino, err := strconv.ParseUint(f[9], 10, 64)
+			if err != nil {
+				continue
+			}
+			inodes[ino] = true
+		}
+	}
+	return inodes
+}
+
+// listenPortHolders 返回持有给定端口 LISTEN socket 的 PID，以及
+// /proc/net 是否显示该端口上有任何 LISTEN socket（即使没有一个持有
+// 人的 PID 能归属，例如 /proc/<pid>/fd 读不到）。一次 fd 扫描覆盖
+// 全部 inode，免得每端口扫多遍。
+func listenPortHolders(port int) (holders []int, anyListen bool) {
+	inodes := listenPortInodes(port)
+	if len(inodes) == 0 {
+		return nil, false
+	}
+	seen := map[int]bool{}
+	for _, pid := range listPIDs() {
+		fds, err := os.ReadDir("/proc/" + strconv.Itoa(pid) + "/fd")
+		if err != nil {
+			continue
+		}
+		for _, fd := range fds {
+			target, err := os.Readlink("/proc/" + strconv.Itoa(pid) + "/fd/" + fd.Name())
+			if err != nil || !strings.HasPrefix(target, "socket:[") {
+				continue
+			}
+			ino, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimPrefix(target, "socket:["), "]"), 10, 64)
+			if err != nil || !inodes[ino] {
+				continue
+			}
+			if !seen[pid] {
+				seen[pid] = true
+				holders = append(holders, pid)
+			}
+			break
+		}
+	}
+	return holders, true
+}
+
+// procName 返回进程的短名：argv[0] 的 basename，取不到时退回
+// /proc/<pid>/stat 里的 comm。
+func procName(pid int) string {
+	if b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline"); err == nil && len(b) > 0 {
+		argv := strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
+		if len(argv) > 0 && argv[0] != "" {
+			return filepath.Base(argv[0])
+		}
+	}
+	if data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil {
+		s := string(data)
+		if i := strings.IndexByte(s, '('); i >= 0 {
+			if j := strings.LastIndexByte(s, ')'); j > i {
+				return s[i+1 : j]
+			}
+		}
+	}
+	return ""
+}
+
+// portHolders 返回所有持有给定端口 LISTEN socket 的 PID（任何本地地址）。
+func portHolders(port int) []int {
+	holders, _ := listenPortHolders(port)
+	return holders
+}
+
+// portHolder 返回一个持有给定端口 LISTEN socket 的进程及其名字；
+// 端口上没人监听（或无一持有人能归属）时 ok 为 false。
+func portHolder(port int) (pid int, name string, ok bool) {
+	holders := portHolders(port)
+	if len(holders) == 0 {
+		return 0, "", false
+	}
+	return holders[0], procName(holders[0]), true
+}
+
+// portHeldByOwn 判定给定端口的 LISTEN socket 是否由 own 里的某个 PID
+// 持有，并报告 /proc/net 是否显示该端口上有任何 LISTEN socket。
+// 端口只在“自己人持有”时才算“为我们而通”（G-P1-2）：别的进程在
+// 监听同一端口时，本服务不能被报成已就绪。
+func portHeldByOwn(port int, own []int) (heldByOwn, anyListen bool) {
+	holders, anyListen := listenPortHolders(port)
+	if !anyListen {
+		return false, false
+	}
+	set := map[int]bool{}
+	for _, p := range own {
+		set[p] = true
+	}
+	for _, h := range holders {
+		if set[h] {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// portForeignHolder 返回一个持有给定端口 LISTEN socket、且不在 own
+// 里的进程及其名字；没有这种进程时 ok 为 false。
+func portForeignHolder(port int, own []int) (pid int, name string, ok bool) {
+	holders := portHolders(port)
+	set := map[int]bool{}
+	for _, p := range own {
+		set[p] = true
+	}
+	for _, h := range holders {
+		if !set[h] {
+			return h, procName(h), true
+		}
+	}
+	return 0, "", false
+}
+
+// portUpFor 判定一个服务的端口是否“为它而通”（G-P1-2）：只有该服务
+// 自己的进程持有该端口的 LISTEN socket 时才算通；/proc/net 里根本
+// 没有该端口的 LISTEN socket 时（例如监听者在别的网络命名空间），
+// 才回落到旧的 loopback 拨号（仅报告用）。
+func portUpFor(port int, own []int) bool {
+	held, anyListen := portHeldByOwn(port, own)
+	if anyListen {
+		return held
+	}
+	return portUp(port)
+}
+
 func procUptime(pid int) time.Duration {
 	_, s, ok := procStat(pid)
 	if !ok {

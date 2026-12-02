@@ -92,6 +92,7 @@ public class Models {
         public String dir = "";
         public int timeoutSec;
         public boolean enabled;
+        public String icon = ""; // 1.0.130：任务图标名（""=自动按名字推断首字母，"none"=不显示，Go 的 Task.Icon 同语义）
         public long lastUnix;
         public int lastRc;
         public boolean running;
@@ -107,6 +108,7 @@ public class Models {
             t.dir = o.optString("dir", "");
             t.timeoutSec = o.optInt("timeout_sec", 0);
             t.enabled = o.optBoolean("enabled", false);
+            t.icon = o.optString("icon", "");
             t.lastUnix = o.optLong("last_unix", 0);
             t.lastRc = o.optInt("last_rc", 0);
             t.running = o.optBoolean("running", false);
@@ -119,9 +121,11 @@ public class Models {
         public String root = "";
         public String configPath = "";
         public int checkSec;
+        public boolean alarmDead; // J9-P2-9：守护进程告警循环是否已死（60 秒重建失败后仍死）
         public int daemonPid; // 1.0.73：守护进程自身的 PID
         public long daemonMemKb; // 1.0.73：守护进程自身的常驻内存（KB）
         public List<Svc> services = new ArrayList<>();
+        public List<String> allServiceIds = new ArrayList<>(); // 1.0.131：全量服务 id（含 hidden 的），按守护进程配置顺序
         public List<Task> tasks = new ArrayList<>();
 
         static Report from(JSONObject o) {
@@ -129,13 +133,18 @@ public class Models {
             r.root = o.optString("root", "");
             r.configPath = o.optString("config_path", "");
             r.checkSec = o.optInt("check_sec", 0);
+            r.alarmDead = o.optBoolean("alarm_dead", false);
             r.daemonPid = o.optInt("daemon_pid", 0);
             r.daemonMemKb = o.optLong("daemon_mem_kb", 0);
             JSONArray svcs = o.optJSONArray("services");
             if (svcs != null) {
                 for (int i = 0; i < svcs.length(); i++) {
                     JSONObject s = svcs.optJSONObject(i);
-                    if (s != null && !s.optBoolean("hidden", false)) r.services.add(Svc.from(s));
+                    if (s == null) continue;
+                    // 1.0.131：allServiceIds 记全量顺序（含 hidden 的服务）：
+                    // svc.reorder 要求精确全排列，少了 hidden 的会被守护进程拒绝。
+                    r.allServiceIds.add(s.optString("id", ""));
+                    if (!s.optBoolean("hidden", false)) r.services.add(Svc.from(s));
                 }
             }
             JSONArray tasks = o.optJSONArray("tasks");

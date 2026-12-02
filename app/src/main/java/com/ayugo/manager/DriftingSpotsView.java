@@ -35,18 +35,35 @@ public class DriftingSpotsView extends View {
 
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
-            // A6-P2-4：窗口不可见（MainActivity 切后台/打开面板、编辑页）
-            // 时跳过本次绘制——视图还 attach 着，ticker 本来会每 200ms
-            // invalidate() 一次、每帧新建 3 个 RadialGradient，全是
-            // 看不见的无效绘制，纯耗电。
-            if (getWindowVisibility() == View.VISIBLE) {
-                t += 0.002f;
-                if (t >= 1f) t -= 1f;
-                invalidate();
+            // J9-P2-7：窗口不可见时不再重排——ticker 只在可见时跑，
+            // 后台/面板/编辑页不再每 200ms 醒一次做零有用功。
+            // （A6-P2-4 只去掉了不可见时的绘制，没去掉唤醒本身。）
+            if (getWindowVisibility() != View.VISIBLE) {
+                tickerRunning = false;
+                return;
             }
+            t += 0.002f;
+            if (t >= 1f) t -= 1f;
+            invalidate();
             postDelayed(this, 200);
         }
     };
+    // J9-P2-7：ticker 是不是在跑（防 onAttachedToWindow 与
+    // onWindowVisibilityChanged 重复起、停后残留的重排）。
+    private boolean tickerRunning = false;
+
+    /** J9-P2-7：起 ticker——已在跑或光斑全透明时不重复起。 */
+    private void startTicker() {
+        if (tickerRunning || !blobsVisible) return;
+        tickerRunning = true;
+        post(ticker);
+    }
+
+    /** J9-P2-7：停 ticker——正在跑的移除，跑着的回调下次进来见 flag 已停也不重排。 */
+    private void stopTicker() {
+        tickerRunning = false;
+        removeCallbacks(ticker);
+    }
 
     public DriftingSpotsView(Context context) {
         super(context);
@@ -98,13 +115,25 @@ public class DriftingSpotsView extends View {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        if (blobsVisible) post(ticker);
+        startTicker();
     }
 
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
-        removeCallbacks(ticker);
+        stopTicker(); // 兜底：detach 时一定停掉
+    }
+
+    /** J9-P2-7：窗口离开 VISIBLE 就停 ticker，回来再起——别在后台/
+     *  面板/编辑页还每 200ms 醒一次。 */
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (visibility == View.VISIBLE) {
+            startTicker();
+        } else {
+            stopTicker();
+        }
     }
 
     @Override

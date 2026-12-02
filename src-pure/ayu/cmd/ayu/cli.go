@@ -91,6 +91,13 @@ func runCLI(p Paths, args []string) int {
 	if cmd == "quit" {
 		qc := &Client{sock: p.Sock()}
 		if _, err := qc.run("ping"); err != nil {
+			// G-P2-7：ping 被拒（root 守护进程 + 非 root CLI）与
+			// “没在运行”是两回事，别误报；与 main.go ensureDaemon
+			// 同款提示（A7-P2-10）。
+			if strings.Contains(err.Error(), peerRefusedMsg) {
+				fmt.Printf("守护进程拒绝连接：它只允许所属用户连接（当前 UID %d）；请用 root 运行，或设置 AYU_AUTO_ELEVATE=1 让命令自动提权\n", os.Geteuid())
+				return 0
+			}
 			fmt.Println("守护进程没在运行")
 			return 0
 		}

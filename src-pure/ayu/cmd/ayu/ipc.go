@@ -152,6 +152,7 @@ type TaskStatus struct {
 	Dir        string `json:"dir"`
 	TimeoutSec int    `json:"timeout_sec"`
 	Enabled    bool   `json:"enabled"`
+	Icon       string `json:"icon,omitempty"` // 1.0.130：任务图标名，原样从 Task 带过来
 	LastUnix   int64  `json:"last_unix"`
 	LastDay    string `json:"last_day"`
 	LastHM     string `json:"last_hm"`

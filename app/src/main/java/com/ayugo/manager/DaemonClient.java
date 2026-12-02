@@ -110,7 +110,7 @@ public class DaemonClient {
     public String cmd(String cmd, String... args) throws Exception {
         JSONArray a = new JSONArray();
         for (String s : args) a.put(s);
-        JSONObject resp = request(cmd, a, null);
+        JSONObject resp = request(cmd, a, (JSONObject) null);
         if (!resp.optBoolean("ok", false)) {
             throw new Exception(resp.optString("msg", "操作失败"));
         }
@@ -125,6 +125,26 @@ public class DaemonClient {
             throw new Exception(resp.optString("msg", "操作失败"));
         }
         return resp.optString("msg", "");
+    }
+
+    /** data 是 JSON 数组的命令（svc.reorder 用：data 直接是 id 字符串数组，
+     *  不是 {"ids": [...]} 对象，见 Go 侧 cmdReorderServices 的解析）。 */
+    public String cmdDataArray(String cmd, JSONArray data, String... args) throws Exception {
+        JSONArray a = new JSONArray();
+        for (String s : args) a.put(s);
+        JSONObject resp = request(cmd, a, data);
+        if (!resp.optBoolean("ok", false)) {
+            throw new Exception(resp.optString("msg", "操作失败"));
+        }
+        return resp.optString("msg", "");
+    }
+
+    private JSONObject request(String cmd, JSONArray args, JSONArray data) throws Exception {
+        JSONObject req = new JSONObject();
+        req.put("cmd", cmd);
+        if (args != null) req.put("args", args);
+        if (data != null) req.put("data", data);
+        return call(req, 15);
     }
 
     /** A8-P1-3：带超时的通用命令。restart 同步最坏要 17 秒以上
@@ -169,7 +189,7 @@ public class DaemonClient {
 
     /** status 命令，返回 Report 整体 JSON。 */
     public JSONObject report() throws Exception {
-        JSONObject resp = request("status", null, null);
+        JSONObject resp = request("status", null, (JSONObject) null);
         if (!resp.optBoolean("ok", false)) {
             throw new Exception(resp.optString("msg", "读取状态失败"));
         }

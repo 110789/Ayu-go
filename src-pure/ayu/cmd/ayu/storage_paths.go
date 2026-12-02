@@ -220,6 +220,29 @@ func recoverStorageLocator(p Paths) error {
 	return nil
 }
 
+// verifyStorageLocator 核对磁盘上的存储定位文件与内存配置的
+// StorageDir 是否一致（G-P2-2）：定位文件运行中被删/被改后，
+// ConfigFileStrict/StateFile 会静默回落到默认路径，配置与状态就
+// 分叉了；对不上就拒绝写盘，绝不静默回落。只核对、不自愈——自愈
+//（recoverStorageLocator）是启动/reload 路的职责。
+func verifyStorageLocator(p Paths, storageDir string) error {
+	dir, err := p.StorageDirStrict()
+	if err != nil {
+		return err
+	}
+	if dir != storageDir {
+		switch {
+		case dir == "":
+			return fmt.Errorf("存储定位文件已缺失（内存配置的存储目录是 %s），拒绝写入默认路径；请用 `storage set <目录>` 重新定位", storageDir)
+		case storageDir == "":
+			return fmt.Errorf("存储定位文件指向 %s，但内存配置未设置自定义存储目录，拒绝写入；请用 `storage set <目录>` 重新定位", dir)
+		default:
+			return fmt.Errorf("存储定位文件指向 %s，与内存配置的存储目录 %s 不一致，拒绝写入；请用 `storage set <目录>` 重新定位", dir, storageDir)
+		}
+	}
+	return nil
+}
+
 func (p Paths) StorageDirStrict() (string, error) {
 	var loc storageLocator
 	err := store.ReadJSON(p.StorageLocatorFile(), &loc)
@@ -592,7 +615,11 @@ func (d *Daemon) cmdSetStorage(r Request) Response {
 	defer d.stMu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if !reflect.DeepEqual(d.cfg, old) {
+	// G-P2-1：提交检查也要像 :412 的目标存在检查那样两侧都经
+	// cloneConfig 归一化——磁盘读入的手写极简配置里 Services/Tasks
+	// 是 nil，clone 后是空切片，DeepEqual(nil, []) 本来就是 false，
+	// 不归一化就误报“配置在迁移期间被改动”。
+	if !reflect.DeepEqual(cloneConfig(d.cfg), old) {
 		return Response{Msg: "配置在迁移期间被改动，请重试"}
 	}
 	if now, err := d.paths.StorageDirStrict(); err != nil || now != current {

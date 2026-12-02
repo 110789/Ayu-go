@@ -16,7 +16,7 @@ import org.json.JSONObject;
 /** 添加服务：名称/标识/程序路径/参数/目录/类型/自启/守护/日志 → svc.add。 */
 public class AddServiceActivity extends Activity {
 
-    private EditText etName, etId, etExe, etArgs, etDir, etLogDir, etStartCmd, etStopCmd, etPanelUrl;
+    private EditText etName, etId, etExe, etArgs, etDir, etLogDir, etStartCmd, etStopCmd, etPanelUrl, etMatch;
     private Spinner spKind;
     private CheckBox cbAuto, cbRestart, cbLog;
     private Button btnSave;
@@ -27,10 +27,10 @@ public class AddServiceActivity extends Activity {
     private int port;
     private String url = "";
     private String match = "";
-    // 图标选择器（1.0.74 起）：""=自动，"none"=无图标，其余是内置图标名或 "letter"。
+    // 图标选择器（1.0.74 起横滑一排，1.0.130 起网格对话框）：""=自动，"none"=无图标，其余是内置图标名或 "letter"。
     private String selectedIcon = "";
-    private android.widget.LinearLayout iconPickerRow;
-    private TextView letterBtnText; // 首字母按钮里的字，跟着名称变
+    private android.widget.FrameLayout iconPreview; // 当前图标预览块（48dp，方向 A）
+    private TextView iconLabel; // 当前图标的文字说明（自动/首字母/无/图标名）
 
     @Override
     protected void onSaveInstanceState(Bundle outState) {
@@ -53,6 +53,7 @@ public class AddServiceActivity extends Activity {
         etArgs = findViewById(R.id.et_args);
         etStartCmd = findViewById(R.id.et_start_cmd);
         etStopCmd = findViewById(R.id.et_stop_cmd);
+        etMatch = findViewById(R.id.et_match); // H4：匹配特征表单化
         etPanelUrl = findViewById(R.id.et_panel_url);
         etDir = findViewById(R.id.et_dir);
         etLogDir = findViewById(R.id.et_log_dir); // 1.0.118：日志目录（可空）
@@ -86,6 +87,7 @@ public class AddServiceActivity extends Activity {
             etPanelUrl.setText(url); // 1.0.84：面板地址回填（存的是完整 URL）
             match = getIntent().getStringExtra("match");
             if (match == null) match = "";
+            etMatch.setText(match); // H4：编辑时回填已有匹配特征
             etDir.setText(getIntent().getStringExtra("dir"));
             etLogDir.setText(getIntent().getStringExtra("log_dir")); // 1.0.118：日志目录回填
             String k = getIntent().getStringExtra("kind");
@@ -102,23 +104,20 @@ public class AddServiceActivity extends Activity {
             if (selectedIcon == null) selectedIcon = "";
         }
 
-        // 图标选择器（1.0.74 起）：编辑时按当前图标选中，新建时默认“自动”。
-        iconPickerRow = findViewById(R.id.icon_picker_row);
-        buildIconPicker();
+        // 图标选择器（1.0.130 起网格对话框）：编辑时按当前图标选中，新建时默认“自动”。
+        iconPreview = findViewById(R.id.icon_preview);
+        iconLabel = findViewById(R.id.tv_icon_label);
+        android.view.View pickRow = findViewById(R.id.icon_pick_row);
+        if (pickRow != null) pickRow.setOnClickListener(v -> openIconPicker());
+        refreshIconPreview();
         // 名称改了，首字母按钮里的字跟着变。
         etName.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int st, int c, int a) {}
             @Override public void onTextChanged(CharSequence s, int st, int b, int c) {}
             @Override public void afterTextChanged(android.text.Editable s) {
-                if (letterBtnText != null) {
-                    String n = s.toString().trim();
-                    letterBtnText.setText(n.isEmpty() ? "A"
-                            : SvcIcon.firstUpper(n));
-                }
-                // J5-P2-11：打字只刷首字母按钮一个（字已在上面改，底色按名字
-                // 哈希算，见 refreshLetterButton），不再每敲一字重建 39 个
-                // 按钮的 GradientDrawable；其余按钮只和选中态有关，选中没变不用动。
-                refreshLetterButton();
+                // 名称改了，预览块跟着变（首字母的字/底色、自动推断的结果都可能变）；
+                // 只重建一个 48dp 预览块，不碰选择器对话框。
+                refreshIconPreview();
             }
         });
 
@@ -153,21 +152,20 @@ public class AddServiceActivity extends Activity {
             // 面板地址（1.0.84 起，J5-P1-1 改）：保存时存栏位原值，不再调
             // resolvePanelUrl 做端口兜底——空地址 + port>0 时兜底会把刚清掉
             // 的地址推导回 http://127.0.0.1:port，清不掉、卡片上 UI 按钮
-            // 永远不消失。空就存 ""；无 scheme（大小写不敏感）就补 http://；
-            // 有 scheme 就原样存。端口兜底只留给展示侧 resolvePanelUrl。
+            // 永远不消失。空就存 ""；无 scheme 也不再补 http://（J9-P1-1：
+            // 保存时补 http:// 会把显示侧的 https 默认冲掉，公网面板被明文
+            // 拦截打不开）。方案判定只留给展示侧 resolvePanelUrl
+            //（local/private→http，其余→https）。
             String panelUrl = etPanelUrl.getText().toString().trim();
-            if (!panelUrl.isEmpty()) {
-                String lower = panelUrl.toLowerCase(java.util.Locale.ROOT);
-                if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
-                    panelUrl = "http://" + panelUrl;
-                }
-            }
             svc.put("url", panelUrl);
-            // 网页探测的 port 与 match 表单里没有，编辑时原样带回，不然会被清空
+            // H4：匹配特征已表单化，保存时按栏位值发；新建且栏位为空时不发，
+            // 与旧行为一致。编辑时哪怕栏位被清空也要发 ""，不然旧值清不掉。
+            // port 仍无表单，编辑时原样带回，不然会被清空。
             if (editMode) {
                 svc.put("port", port);
-                svc.put("match", match);
             }
+            String matchText = etMatch.getText().toString().trim();
+            if (editMode || !matchText.isEmpty()) svc.put("match", matchText);
             svc.put("dir", etDir.getText().toString().trim());
             // 1.0.118：日志目录（只填目录）；空就存 ""，守护进程收到空串会清空。
             svc.put("log_dir", etLogDir.getText().toString().trim());
@@ -234,8 +232,24 @@ public class AddServiceActivity extends Activity {
                                         new Thread(() -> {
                                             try {
                                                 DaemonClient c2 = UiHelper.clientFromPrefs(appCtx);
-                                                // A8-P1-3：restart 走 60 秒专用超时。
-                                                c2.cmdTimeout("restart", DaemonClient.RESTART_TIMEOUT_SEC, fid);
+                                                // J9-P2-3：重启超时按该服务的 stopTimeoutSec 算：
+                                                // max(60, stopTimeoutSec + 15)；读不到就用默认 60 秒。
+                                                int timeoutSec = DaemonClient.RESTART_TIMEOUT_SEC;
+                                                try {
+                                                    JSONObject rep = c2.report();
+                                                    org.json.JSONArray svcs = rep.optJSONArray("services");
+                                                    if (svcs != null) {
+                                                        for (int i = 0; i < svcs.length(); i++) {
+                                                            JSONObject s = svcs.optJSONObject(i);
+                                                            if (s != null && fid.equals(s.optString("id", ""))) {
+                                                                timeoutSec = Math.max(60,
+                                                                        s.optInt("stop_timeout_sec", 0) + 15);
+                                                                break;
+                                                            }
+                                                        }
+                                                    }
+                                                } catch (Exception ignored) {}
+                                                c2.cmdTimeout("restart", timeoutSec, fid);
                                             } catch (Exception e) {
                                                 // 页面已 finish，runOnUiSafe 会直接丢掉回调：
                                                 // 失败提示改走 application context + 主线程
@@ -244,6 +258,11 @@ public class AddServiceActivity extends Activity {
                                                 new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
                                                         android.widget.Toast.makeText(getApplicationContext(), failMsg,
                                                                 android.widget.Toast.LENGTH_SHORT).show());
+                                            } finally {
+                                                // J9-P2-2：重启完成信号（成功或失败都置位）——
+                                                // 主页 onResume 收到就刷新到最终态，慢于 8 秒的
+                                                // 重启不再只靠延时刷新。
+                                                MainActivity.restartCompletedAt = System.currentTimeMillis();
                                             }
                                         }).start();
                                     })
@@ -277,125 +296,44 @@ public class AddServiceActivity extends Activity {
         if (btnSave != null) btnSave.setEnabled(true);
     }
 
-    /** 图标选择器（1.0.74 起）：按 SvcIcon.NAMES 的顺序横排一排 48dp 的按钮；
-     *  内置图标是 tint 上色的 vector，首字母按钮里的字跟着名称变，自动/无图标是文字按钮。 */
-    private void buildIconPicker() {
-        if (iconPickerRow == null) return;
-        iconPickerRow.removeAllViews();
-        for (int i = 0; i < SvcIcon.NAMES.length; i++) {
-            final String icon = SvcIcon.NAMES[i];
-            android.widget.FrameLayout btn = new android.widget.FrameLayout(this);
-            android.widget.LinearLayout.LayoutParams lp =
-                    new android.widget.LinearLayout.LayoutParams(dp(48), dp(48));
-            lp.setMargins(0, 0, dp(8), 0);
-            btn.setLayoutParams(lp);
-            btn.setTag(icon);
-            if ("letter".equals(icon)) {
-                TextView tv = new TextView(this);
-                String n = etName.getText().toString().trim();
-                tv.setText(n.isEmpty() ? "A" : SvcIcon.firstUpper(n));
-                tv.setTextSize(20);
-                tv.setTypeface(null, android.graphics.Typeface.BOLD);
-                tv.setTextColor(0xffffffff);
-                tv.setGravity(android.view.Gravity.CENTER);
-                android.widget.FrameLayout.LayoutParams tp =
-                        new android.widget.FrameLayout.LayoutParams(
-                                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                                android.widget.FrameLayout.LayoutParams.MATCH_PARENT);
-                tv.setLayoutParams(tp);
-                btn.addView(tv);
-                letterBtnText = tv;
-            } else if ("".equals(icon) || "none".equals(icon)) {
-                TextView tv = new TextView(this);
-                tv.setText("".equals(icon) ? "自动" : "无");
-                tv.setTextSize(13);
-                tv.setTypeface(null, android.graphics.Typeface.BOLD);
-                tv.setTextColor(getColor(R.color.text_secondary));
-                tv.setGravity(android.view.Gravity.CENTER);
-                android.widget.FrameLayout.LayoutParams tp =
-                        new android.widget.FrameLayout.LayoutParams(
-                                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                                android.widget.FrameLayout.LayoutParams.MATCH_PARENT);
-                tv.setLayoutParams(tp);
-                btn.addView(tv);
-            } else {
-                android.widget.ImageView iv = new android.widget.ImageView(this);
-                iv.setImageResource(SvcIcon.drawable(icon));
-                iv.setColorFilter(getColor(SvcIcon.tintRes(icon)),
-                        android.graphics.PorterDuff.Mode.SRC_IN);
-                int pad = dp(10);
-                iv.setPadding(pad, pad, pad, pad);
-                android.widget.FrameLayout.LayoutParams ip =
-                        new android.widget.FrameLayout.LayoutParams(
-                                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                                android.widget.FrameLayout.LayoutParams.MATCH_PARENT);
-                iv.setLayoutParams(ip);
-                btn.addView(iv);
-            }
-            btn.setOnClickListener(v -> {
-                selectedIcon = icon;
-                refreshIconPicker();
-            });
-            iconPickerRow.addView(btn);
-        }
-        refreshIconPicker();
+    /** 图标选择器（1.0.130 起网格对话框，IconPicker）：点选后记下选中值、刷新预览。 */
+    private void openIconPicker() {
+        IconPicker.show(this, selectedIcon, etName.getText().toString().trim(), icon -> {
+            selectedIcon = icon;
+            refreshIconPreview();
+        });
     }
 
-    /** 给选择器每个按钮上底色 + 描边：选中的是 2dp 蓝描边，没选中的是 1dp 灰描边。
-     *  首字母按钮的底色按当前名称算（和列表里 letter 的颜色算法一致）。 */
-    private void refreshIconPicker() {
-        if (iconPickerRow == null) return;
-        for (int i = 0; i < iconPickerRow.getChildCount(); i++) {
-            android.view.View child = iconPickerRow.getChildAt(i);
-            String icon = (String) child.getTag();
-            boolean sel = icon.equals(selectedIcon);
-            android.graphics.drawable.GradientDrawable bg =
-                    new android.graphics.drawable.GradientDrawable();
-            bg.setCornerRadius(dp(14));
-            if ("letter".equals(icon)) {
-                Models.Svc tmp = new Models.Svc();
-                tmp.name = etName.getText().toString().trim();
-                bg.setColor(SvcIcon.letterColor(this, tmp));
-            } else if ("".equals(icon) || "none".equals(icon)) {
-                bg.setColor(0x00000000);
-            } else {
-                bg.setColor(getColor(SvcIcon.bgRes(icon)));
-            }
-            bg.setStroke(sel ? dp(2) : dp(1),
-                    getColor(sel ? R.color.brand_blue : R.color.pill_border));
-            child.setBackground(bg);
+    /** 刷新当前图标预览块（48dp，方向 A）+ 文字说明："" 时按名字推断显示实际图标。 */
+    private void refreshIconPreview() {
+        if (iconPreview == null) return;
+        iconPreview.removeAllViews();
+        String name = etName.getText().toString().trim();
+        Models.Svc tmp = new Models.Svc();
+        tmp.name = name;
+        tmp.id = etId.getText().toString().trim();
+        tmp.icon = selectedIcon;
+        String disp = SvcIcon.resolve(tmp);
+        if (!"none".equals(disp) && !"letter".equals(disp) && SvcIcon.drawable(disp) == 0) {
+            disp = "letter";
         }
+        iconPreview.addView(SvcIcon.tileView(this, disp, name, 48, true));
+        if (iconLabel != null) iconLabel.setText(iconLabelText(disp));
     }
 
-    /** J5-P2-11：打字时只刷首字母按钮一个（字 + 按名字哈希算的底色），
-     * 其余 38 个按钮的底色/描边只和选中态有关，不用跟着重建。
-     * refreshIconPicker() 只留给选中变化（点选）和初建。 */
-    private void refreshLetterButton() {
-        if (iconPickerRow == null) return;
-        for (int i = 0; i < iconPickerRow.getChildCount(); i++) {
-            android.view.View child = iconPickerRow.getChildAt(i);
-            if (!"letter".equals(child.getTag())) continue;
-            boolean sel = "letter".equals(selectedIcon);
-            android.graphics.drawable.GradientDrawable bg =
-                    new android.graphics.drawable.GradientDrawable();
-            bg.setCornerRadius(dp(14));
-            Models.Svc tmp = new Models.Svc();
-            tmp.name = etName.getText().toString().trim();
-            bg.setColor(SvcIcon.letterColor(this, tmp));
-            bg.setStroke(sel ? dp(2) : dp(1),
-                    getColor(sel ? R.color.brand_blue : R.color.pill_border));
-            child.setBackground(bg);
-            return;
+    /** 预览块旁边的文字：自动要写清推断出的实际图标，免得用户猜。 */
+    private String iconLabelText(String dispIcon) {
+        if ("".equals(selectedIcon)) {
+            return "letter".equals(dispIcon) ? "自动（首字母）" : "自动（" + dispIcon + "）";
         }
+        if ("letter".equals(selectedIcon)) return "首字母";
+        if ("none".equals(selectedIcon)) return "无";
+        return selectedIcon;
     }
 
     private static boolean isKnownIcon(String icon) {
         for (String n : SvcIcon.NAMES) if (n.equals(icon)) return true;
         return false;
-    }
-
-    private int dp(float v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
     private void toast(String s) {

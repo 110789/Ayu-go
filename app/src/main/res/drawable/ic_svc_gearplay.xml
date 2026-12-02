@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 服务图标：齿轮播放（1.0.130 起，描边由 ImageView 的 colorFilter 上色） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M12,12 m-5.5,0 a5.5,5.5 0 1,0 11,0 a5.5,5.5 0 1,0 -11,0" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M18.8,12 h1.8 M16.8,16.8 L18.1,18.1 M12,18.8 V20.6 M7.2,16.8 L5.9,18.1 M5.2,12 H3.4 M7.2,7.2 L5.9,5.9 M12,5.2 V3.4 M16.8,7.2 L18.1,5.9" />
+    <path android:fillColor="#000000"
+        android:pathData="M10.5,9.3 V14.7 L15.2,12 Z" />
+</vector>

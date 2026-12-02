@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 服务图标：电视（1.0.130 起，描边由 ImageView 的 colorFilter 上色） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M5.2,6 h13.6 a1.6,1.6 0 0,1 1.6,1.6 V14 a1.6,1.6 0 0,1 -1.6,1.6 H5.2 A1.6,1.6 0 0,1 3.6,14 V7.6 A1.6,1.6 0 0,1 5.2,6 Z" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M8.4,6 L6,2.4 M15.6,6 L18,2.4" />
+    <path android:fillColor="#000000"
+        android:pathData="M9.6,8.4 V13.2 L14.4,10.8 Z" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M12,15.6 V18 M9.6,18 h4.8" />
+</vector>

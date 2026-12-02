@@ -419,7 +419,7 @@ func (d *Daemon) taskStatus(t Task) TaskStatus {
 	return TaskStatus{
 		LogPath: logPath,
 		ID:      t.ID, Name: t.Name, Trigger: t.Trigger, Text: text, Cmd: t.Cmd, Dir: t.Dir,
-		TimeoutSec: t.TimeoutSec, Enabled: t.Enabled,
+		TimeoutSec: t.TimeoutSec, Enabled: t.Enabled, Icon: t.Icon,
 		LastUnix: ts.LastUnix, LastDay: ts.Day, LastHM: ts.HM, LastRC: ts.RC, Running: running, RunningSec: runningSec,
 		Interrupted: ts.Interrupted,
 	}
@@ -438,8 +438,8 @@ func (d *Daemon) cmdAddTask(r Request) Response {
 	if t.Name == "" {
 		t.Name = t.ID
 	}
-	// 编辑时没给 trigger/cmd 就沿用旧值：只校验合并后的值，免得
-	// 部分更新被没给的字段挡住。
+	// 编辑时没给 trigger/cmd/icon 就沿用旧值：只校验合并后的值，免得
+	// 部分更新被没给的字段挡住（与 cmdAddProgram 的 merged.Icon 同款做法）。
 	snap := d.snapshot()
 	oldTask := snap.task(t.ID)
 	hasOld := oldTask != nil
@@ -450,6 +450,13 @@ func (d *Daemon) cmdAddTask(r Request) Response {
 		if _, ok := present["cmd"]; !ok {
 			t.Cmd = oldTask.Cmd
 		}
+		if _, ok := present["icon"]; !ok {
+			t.Icon = oldTask.Icon
+		}
+	}
+	// 任务图标与服务图标同一套校验：非法图标名直接拒绝。
+	if !validIcon(t.Icon) {
+		return Response{Msg: "不认识的图标: " + t.Icon}
 	}
 	tr, err := spec.Parse(t.Trigger)
 	if err != nil {
@@ -538,6 +545,7 @@ func applyTaskFields(old *Task, t Task, present map[string]json.RawMessage) {
 	set("cmd", func() { old.Cmd = t.Cmd })
 	set("timeout_sec", func() { old.TimeoutSec = t.TimeoutSec })
 	set("enabled", func() { old.Enabled = t.Enabled })
+	set("icon", func() { old.Icon = t.Icon })
 }
 
 func (d *Daemon) cmdDelTask(id string) Response {

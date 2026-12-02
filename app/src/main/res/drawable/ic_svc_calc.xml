@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 服务图标：计算器（1.0.130 起） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M7.6,3.6 H16.4 A1.6,1.6 0 0,1 18,5.2 V18.8 A1.6,1.6 0 0,1 16.4,20.4 H7.6 A1.6,1.6 0 0,1 6,18.8 V5.2 A1.6,1.6 0 0,1 7.6,3.6 Z" />
+    <path android:fillColor="#000000"
+        android:pathData="M8.4,5.4 H15.6 A0.6,0.6 0 0,1 16.2,6 V7.8 A0.6,0.6 0 0,1 15.6,8.4 H8.4 A0.6,0.6 0 0,1 7.8,7.8 V6 A0.6,0.6 0 0,1 8.4,5.4 Z" />
+    <path android:fillColor="#000000"
+        android:pathData="M7.8,10.8 H9.6 V12.6 H7.8 Z M10.8,10.8 H12.6 V12.6 H10.8 Z M13.8,10.8 H15.6 V12.6 H13.8 Z M7.8,13.8 H9.6 V15.6 H7.8 Z M10.8,13.8 H12.6 V15.6 H10.8 Z M13.8,13.8 H15.6 V15.6 H13.8 Z M7.8,16.8 H9.6 V18.6 H7.8 Z M10.8,16.8 H12.6 V18.6 H10.8 Z M13.8,16.8 H15.6 V18.6 H13.8 Z" />
+</vector>

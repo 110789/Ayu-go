@@ -127,9 +127,11 @@
 
                                         <TextView
                                             android:id="@+id/ksu_status_pid"
-                                            android:layout_width="wrap_content"
+                                            android:layout_width="0dp"
                                             android:layout_height="wrap_content"
                                             android:layout_marginStart="8dp"
+                                            android:layout_weight="1"
+                                            android:ellipsize="end"
                                             android:maxLines="1"
                                             android:textColor="@color/text_secondary"
                                             android:textSize="14sp" />
@@ -151,9 +153,11 @@
 
                                         <TextView
                                             android:id="@+id/ksu_status_mem"
-                                            android:layout_width="wrap_content"
+                                            android:layout_width="0dp"
                                             android:layout_height="wrap_content"
                                             android:layout_marginStart="8dp"
+                                            android:layout_weight="1"
+                                            android:ellipsize="end"
                                             android:maxLines="1"
                                             android:textColor="@color/text_secondary"
                                             android:textSize="14sp" />
@@ -171,7 +175,7 @@
                                             android:layout_height="20dp"
                                             android:contentDescription="@null"
                                             android:src="@drawable/ic_clock"
-                                            android:tint="#3482FF" />
+                                            android:tint="@color/brand_blue" />
 
                                         <TextView
                                             android:id="@+id/ksu_status_tasks"
@@ -508,7 +512,7 @@
                     <Button
                         android:id="@+id/btn_reload"
                         android:layout_width="match_parent"
-                        android:layout_height="46dp"
+                        android:layout_height="48dp"
                         android:layout_marginTop="12dp"
                         android:background="@drawable/bg_button_secondary"
                         android:elevation="0dp"
@@ -609,7 +613,7 @@
                         <Button
                             android:id="@+id/btn_probe_dir"
                             android:layout_width="0dp"
-                            android:layout_height="46dp"
+                            android:layout_height="48dp"
                             android:layout_marginEnd="5dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_button_secondary"
@@ -622,7 +626,7 @@
                         <Button
                             android:id="@+id/btn_save_dir"
                             android:layout_width="0dp"
-                            android:layout_height="46dp"
+                            android:layout_height="48dp"
                             android:layout_marginStart="5dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_button_primary"
@@ -866,7 +870,7 @@
             android:elevation="0dp"
             android:id="@+id/btn_status_action"
             android:layout_width="wrap_content"
-            android:layout_height="40dp"
+            android:layout_height="48dp"
             android:layout_gravity="end"
             android:layout_marginTop="8dp"
             android:background="@drawable/bg_button_primary"

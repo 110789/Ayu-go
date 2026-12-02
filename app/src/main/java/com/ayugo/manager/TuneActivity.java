@@ -2,6 +2,7 @@ package com.ayugo.manager;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.TextView;
@@ -20,6 +21,8 @@ public class TuneActivity extends Activity {
     private String stopSignal = "";
     private CheckBox cbRestart;
     private EditText etMax, etBackoff, etStable, etStopTimeout, etStartDelay;
+    private Button btnSave;
+    private boolean saving = false; // J9-P2-6：连点调参“保存”会发两次 svc.tune（同 AddServiceActivity 的 guard）
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -52,7 +55,8 @@ public class TuneActivity extends Activity {
         etStopTimeout.setText(String.valueOf(getIntent().getIntExtra("stop_timeout_sec", 0)));
         etStartDelay.setText(String.valueOf(getIntent().getIntExtra("start_delay_sec", 0)));
 
-        findViewById(R.id.btn_save).setOnClickListener(v -> save());
+        btnSave = findViewById(R.id.btn_save);
+        btnSave.setOnClickListener(v -> save());
         findViewById(R.id.btn_back).setOnClickListener(v -> finish());
     }
 
@@ -75,21 +79,36 @@ public class TuneActivity extends Activity {
             t.put("stop_signal", stopSignal);
             t.put("start_delay_sec", startDelay.intValue());
             t.put("env", new JSONArray(envJson));
+            // J9-P2-6：校验都过了才上锁——解析失败直接 return 时不能锁，
+            // 否则按钮永远点不了。锁在每次完成路径里由 resetSave() 解开。
+            if (saving) return;
+            saving = true;
+            if (btnSave != null) btnSave.setEnabled(false);
             new Thread(() -> {
                 try {
                     DaemonClient c = UiHelper.clientFromPrefs(this);
                     String msg = c.cmdData("svc.tune", t, id);
                     UiHelper.runOnUiSafe(this, () -> {
+                        resetSave();
                         toast(msg.isEmpty() ? "调参已保存" : msg);
                         finish();
                     });
                 } catch (Exception e) {
-                    UiHelper.runOnUiSafe(this, () -> toast("保存失败：" + e.getMessage()));
+                    UiHelper.runOnUiSafe(this, () -> {
+                        resetSave();
+                        toast("保存失败：" + e.getMessage());
+                    });
                 }
             }).start();
         } catch (Exception e) {
             toast("参数错误：" + e.getMessage());
         }
+    }
+
+    /** J9-P2-6：保存流程结束（成功/失败）时解开保存锁、恢复按钮（同 AddServiceActivity.resetSave）。 */
+    private void resetSave() {
+        saving = false;
+        if (btnSave != null) btnSave.setEnabled(true);
     }
 
     /** 与 MainActivity.saveInterval 一致：解析失败或为负就 toast 并拒绝保存，

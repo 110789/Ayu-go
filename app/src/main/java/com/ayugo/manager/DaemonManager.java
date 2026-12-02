@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 public class DaemonManager {
 
     public static final String BIN_NAME = "Ayu-go";
-    public static final String VERSION = "2.1.29";
+    public static final String VERSION = "2.1.32";
     /** App 自带的管理目录（配置、日志、运行状态都放这里），用户不用填、不用管。 */
     public static final String FIXED_ROOT = "/data/local/tmp/Ayu-go-app";
     /** 本次启动搬过来的旧目录（没有搬就是 null）；搬家失败时的说明。 */
@@ -232,7 +232,9 @@ public class DaemonManager {
         return ha != null && ha.equals(hb);
     }
 
-    private static String sha256File(File f) {
+    /** J9-P1-2：MainActivity 的开机二进制 SHA 门共用——1.0.129 起公开，
+     *  同步后记 BOOT_BIN 的 SHA256，下次只比 SHA 就能检出替换/损坏。 */
+    public static String sha256File(File f) {
         try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
             byte[] buf = new byte[65536];

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 服务图标：虫子（1.0.130 起） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M12,12.6 m-4.2,0 a4.2,5.4 0 1,0 8.4,0 a4.2,5.4 0 1,0 -8.4,0" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M12,4.8 m-2.4,0 a2.4,2.4 0 1,0 4.8,0 a2.4,2.4 0 1,0 -4.8,0" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M10.2,3 L8.4,1.2 M13.8,3 L15.6,1.2 M7.8,10.2 L4.2,8.4 M16.2,10.2 L19.8,8.4 M7.8,12.6 L4.2,10.8 M16.2,12.6 L19.8,10.8 M7.8,15 L4.2,13.2 M16.2,15 L19.8,13.2 M12,7.2 V18" />
+</vector>

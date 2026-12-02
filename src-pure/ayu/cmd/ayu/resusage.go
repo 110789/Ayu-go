@@ -32,8 +32,12 @@ func readProcRSS(pid int) (int64, bool) {
 // servicePIDsFrom 返回计入一个服务的内存的进程：调用方已算好的 pids，
 // 再加上守护进程直接拉起的子进程所在进程组的其他活进程（脚本拉起的
 // 子进程也算进来）。认领来的 app 进程不扩组，免得把同组无关进程的
-// 内存算到这个服务头上。
-func (d *Daemon) servicePIDsFrom(s Service, pids []int) []int {
+// 内存算到这个服务头上。传了 groupCache 时组展开走缓存（G-P2-6/O-1）。
+func (d *Daemon) servicePIDsFrom(s Service, pids []int, cache ...groupCache) []int {
+	var gc groupCache
+	if len(cache) > 0 {
+		gc = cache[0]
+	}
 	d.mu.Lock()
 	child, hasChild := d.children[s.ID]
 	d.mu.Unlock()
@@ -49,7 +53,7 @@ func (d *Daemon) servicePIDsFrom(s Service, pids []int) []int {
 	for _, pid := range pids {
 		seen[pid] = true
 	}
-	for _, pid := range pidsInGroup(child.PID) {
+	for _, pid := range d.pidsInGroupCached(gc, child.PID) {
 		if !seen[pid] {
 			seen[pid] = true
 			pids = append(pids, pid)

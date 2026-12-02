@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 public class DaemonManager {
 
     public static final String BIN_NAME = "Ayu-go";
-    public static final String VERSION = "2.1.24";
+    public static final String VERSION = "2.1.29";
     /** App 自带的管理目录（配置、日志、运行状态都放这里），用户不用填、不用管。 */
     public static final String FIXED_ROOT = "/data/local/tmp/Ayu-go-app";
     /** 本次启动搬过来的旧目录（没有搬就是 null）；搬家失败时的说明。 */
@@ -463,7 +463,10 @@ public class DaemonManager {
             if (di < 0) di = t.indexOf("--dir ");
             if (di >= 0) {
                 String rest = t.substring(di + 6).trim();
-                if (rest.endsWith(" daemon")) rest = rest.substring(0, rest.length() - 7).trim();
+                // A7-P2-19：用最后一个 " daemon" 切一次（与 --dir= 分支同款写法），
+                // 目录名本身以 " daemon" 结尾时不再被多剥。
+                int sp = rest.lastIndexOf(" daemon");
+                if (sp >= 0) rest = rest.substring(0, sp).trim();
                 d.root = rest;
             } else {
                 int eq = t.indexOf("--dir=", binEnd);

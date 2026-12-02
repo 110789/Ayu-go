@@ -41,7 +41,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
-                android:text="最大连续重启次数（-1 不限，0 = 默认 8）"
+                android:text="最大连续重启次数（-1 不限，0 = 默认 8 次）"
                 android:textSize="13sp"
                 android:textColor="@color/text_secondary" />
 
@@ -61,7 +61,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:text="重启退避上限秒（0 = 默认 60）"
+                android:text="重启退避上限（秒）（0 = 默认 60 秒）"
                 android:textSize="13sp"
                 android:textColor="@color/text_secondary" />
 
@@ -81,7 +81,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:text="稳定运行清零秒（0 = 默认 30）"
+                android:text="稳定运行清零（秒）（0 = 默认 30 秒）"
                 android:textSize="13sp"
                 android:textColor="@color/text_secondary" />
 
@@ -101,7 +101,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:text="停止等待秒（0 = 默认 5）"
+                android:text="停止等待（秒）（0 = 默认 5 秒）"
                 android:textSize="13sp"
                 android:textColor="@color/text_secondary" />
 
@@ -121,7 +121,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:text="开机自启延迟秒"
+                android:text="开机自启延迟（秒）"
                 android:textSize="13sp"
                 android:textColor="@color/text_secondary" />
 
@@ -148,7 +148,7 @@
                 android:text="保存调参"
                 android:textSize="16sp"
                 android:textStyle="bold"
-                android:textColor="@color/primary_btn_text" />
+                android:textColor="@color/text_primary" />
 
             <Button
                 android:stateListAnimator="@null"

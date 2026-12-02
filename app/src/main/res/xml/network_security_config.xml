@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 明文只放行 loopback（audit #7 A7-P2-23）：App 实际只需要用户手填的
+     http://127.0.0.1:<port> 面板；其余主机一律不明文。
+     注意：network-security-config 没有 CIDR 语法，私网地址段无法按段放行，
+     因此只列三个 loopback 主机；局域网 IP 面板如需明文须另行显式加主机名，
+     默认走 https（见 PanelActivity.resolvePanelUrl）。 -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">127.0.0.1</domain>
+        <domain includeSubdomains="true">localhost</domain>
+        <domain includeSubdomains="true">::1</domain>
+    </domain-config>
+</network-security-config>

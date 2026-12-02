@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 服务总数小卡片前的蓝点（1.0.72 起） -->
+<!-- 未运行小卡片前的红点（1.0.113 起） -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="oval">
-    <solid android:color="@color/icon_server" />
+    <solid android:color="@color/icon_stop" />
 </shape>

@@ -49,8 +49,11 @@ func TestStorageMigratesConfigLogsAndPersists(t *testing.T) {
 		t.Fatal(second.report())
 	}
 	for _, kind := range []string{"program", "app", "singbox", "custom"} {
-		s.Kind = kind
-		if p := serviceLogPath(d.paths, c, s); p != filepath.Join(target, "日志", "服务", "proxy.log") {
+		// 迁移后的服务（LogDir 已被迁移清空）才算数：别拿迁移前还带着
+		// 旧 LogDir 的本地旧结构体去算，1.0.118 起自定义 LogDir 优先。
+		migrated := c.Services[0]
+		migrated.Kind = kind
+		if p := serviceLogPath(d.paths, c, migrated); p != filepath.Join(target, "日志", "服务", "proxy.log") {
 			t.Fatal(p)
 		}
 	}

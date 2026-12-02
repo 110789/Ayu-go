@@ -65,6 +65,10 @@ public class NotifyReceiver extends BroadcastReceiver {
     // 了。换个新渠道 ID 另起一个，旧的顺手删掉。
     private static final String CHANNEL_ID = "ayu_alert";
     private static final String OLD_CHANNEL_ID = "ayu_notify";
+    // A7-P2-17：旧渠道只删一次。接收器进程每次都可能是全新的，static boolean
+    // 拦不住重复删除，用 SharedPreferences 记下来。
+    private static final String PREFS = "ayu_native";
+    private static final String PREF_OLD_CHANNEL_DELETED = "old_channel_deleted";
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -109,13 +113,24 @@ public class NotifyReceiver extends BroadcastReceiver {
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
 
-        // 通知渠道（Android 8+ 必须有渠道才能发通知）。删掉被 disable 的
-        // 旧渠道，建个新的，重要性 HIGH 才会弹横幅、更容易被看见。
+        // 通知渠道（Android 8+ 必须有渠道才能发通知）。重要性 HIGH 才会
+        // 弹横幅、更容易被看见。
+        // A7-P2-17：渠道只在不存在时创建，旧渠道只删一次——之前每条通知
+        // 都删旧渠道 + 重建渠道，纯浪费两次系统调用。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try { nm.deleteNotificationChannel(OLD_CHANNEL_ID); } catch (Exception ignored) {}
-            NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "服务提醒", NotificationManager.IMPORTANCE_HIGH);
-            ch.setDescription("服务异常、恢复与定时任务失败的提醒");
-            nm.createNotificationChannel(ch);
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "服务提醒", NotificationManager.IMPORTANCE_HIGH);
+                ch.setDescription("服务异常、恢复与定时任务失败的提醒");
+                nm.createNotificationChannel(ch);
+            }
+            // 旧渠道 1.0.82 起已废：删过一次就记下来，不再每条通知都删。
+            // getNotificationChannel(OLD)==null 时也记下来（已被删/从未建过），
+            // 免得以后每次都查一次偏好之外再调一次系统调用。
+            android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            if (!prefs.getBoolean(PREF_OLD_CHANNEL_DELETED, false)) {
+                try { nm.deleteNotificationChannel(OLD_CHANNEL_ID); } catch (Exception ignored) {}
+                prefs.edit().putBoolean(PREF_OLD_CHANNEL_DELETED, true).apply();
+            }
         }
 
         // 点通知打开主界面。

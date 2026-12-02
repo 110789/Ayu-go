@@ -108,6 +108,7 @@ type Daemon struct {
 	wakeErrLast   time.Time
 	eventsErr     string // 上一次进程退出监听失败的报错；只在变化时记日志
 	alarmErrLast  string // 上一次唤醒闹钟布防失败的报错；只在变化时记日志
+	alarmDead     bool   // 唤醒闹钟已死（loop 连续 5 次失败退出，或创建/重建失败）；report() 暴露（A7-P2-29）
 
 	// Test seams for the boot sequence; nil/zero in production.
 	bootStartFn   func(id string) (string, error)
@@ -690,7 +691,7 @@ func (d *Daemon) handleConn(c net.Conn) {
 	}()
 	defer c.Close()
 	if !peerAllowed(c) {
-		_ = json.NewEncoder(c).Encode(Response{Msg: "拒绝访问：只允许守护进程所属用户连接"})
+		_ = json.NewEncoder(c).Encode(Response{Msg: peerRefusedMsg})
 		return
 	}
 	_ = c.SetDeadline(time.Now().Add(15 * time.Minute))
@@ -757,16 +758,28 @@ func (d *Daemon) dispatch(r Request) Response {
 		default:
 			// restart：停失败直接返回；启动失败时把 desired 恢复成
 			// 调用前的值（服务仍在跑就该继续被守护，别永久失守）。
+			// 停之前先快照重启预算与告警（A7-P2-8）：stopSvc 入口
+			// 即 resetBackoff 清掉预算，启动失败时不恢复的话，一次
+			// 失败的 restart 就让长期崩溃的服务白拿一套新的 8 次预算。
 			d.mu.Lock()
 			prevDesired := d.desired[id]
+			var prevRst *restartInfo
+			if ri := d.rst[id]; ri != nil {
+				cp := *ri
+				prevRst = &cp
+			}
+			prevAlert, hadAlert := d.alerts[id]
 			d.mu.Unlock()
 			m1, err := d.stopSvc(id)
 			if err != nil {
 				return result(m1, err)
 			}
 			m2, err := d.startSvc(id, true)
-			if err != nil && prevDesired {
-				d.markDesired(id, true)
+			if err != nil {
+				if prevDesired {
+					d.markDesired(id, true)
+				}
+				d.restoreStopSnapshot(id, prevRst, prevAlert, hadAlert)
 			}
 			if err == nil {
 				d.resetBackoff(id)
@@ -999,6 +1012,12 @@ func (d *Daemon) cmdAddProgram(r Request) Response {
 	if merged.Dir != "" && !filepath.IsAbs(merged.Dir) {
 		return Response{Msg: "工作目录要写绝对路径"}
 	}
+	// 1.0.118：日志目录也只认绝对路径，相对路径会落到守护进程
+	// 当前工作目录，日志就找不到了（正是用户报的问题）。
+	// 1.0.119：填 .log 文件路径也一样，只认绝对路径。
+	if merged.LogDir != "" && !filepath.IsAbs(merged.LogDir) {
+		return Response{Msg: "日志路径要写绝对路径"}
+	}
 	if merged.StartCmd != "" {
 		// 填了启动命令就走 shell -c，不用程序路径：exe 只要求
 		// 是绝对路径或为空，不校验文件存在。
@@ -1086,7 +1105,9 @@ func applyServiceFields(old *Service, s Service, present map[string]json.RawMess
 	set("stop_signal", func() { old.StopSignal = s.StopSignal })
 	set("start_delay_sec", func() { old.StartDelaySec = s.StartDelaySec })
 	set("env", func() { old.Env = s.Env })
-	// log_dir 只走 logs.service 改，不在这里动。
+	set("log_dir", func() { old.LogDir = s.LogDir })
+	// log_dir 也走 svc.add 的 UPSERT（1.0.118 起 App 表单可填）：
+	// logs.service 仍可改它，两条路都写同一个字段。
 }
 
 func (d *Daemon) cmdDelService(id string) Response {
@@ -1381,13 +1402,45 @@ func (d *Daemon) runMainLoop(ctx context.Context) {
 	alarm, alarmErr := newWakeAlarm(d.onWakeAlarm)
 	if alarmErr != nil {
 		d.lg.Printf("定时任务在息屏时可能延迟到下次亮屏: %v", alarmErr)
+		d.setAlarmDead(true)
 	} else {
 		d.lg.Printf("%s", alarm.describe())
-		defer alarm.close()
+	}
+	// 闹钟的 close 由这里统一管：重建时旧闹钟（已死）先 close 掉再换
+	// 新，避免 defer 只关最初那一个、重建的闹钟泄漏 fd。
+	defer func() {
+		if alarm != nil {
+			alarm.close()
+		}
+	}()
+	// tryRebuildAlarm 重建唤醒闹钟：成功返回新闹钟并清掉已死标记；
+	// 失败返回 nil、记一笔、留给主循环 60 秒后重试（A7-P2-29）。
+	tryRebuildAlarm := func() *wakeAlarm {
+		na, aerr := newWakeAlarm(d.onWakeAlarm)
+		if aerr != nil {
+			d.lg.Printf("唤醒闹钟重建失败，息屏任务到点不再唤醒: %v", aerr)
+			d.setAlarmDead(true)
+			return nil
+		}
+		d.lg.Printf("唤醒闹钟已重建: %s", na.describe())
+		d.setAlarmDead(false)
+		return na
+	}
+	// 闹钟死后/创建失败后每 60 秒重试一次重建。
+	var alarmRetryAt time.Time
+	if alarm == nil {
+		alarmRetryAt = time.Now().Add(time.Minute)
 	}
 	nextSup := time.Now()
 	for {
 		now := time.Now()
+		if alarm == nil && !alarmRetryAt.IsZero() && !now.Before(alarmRetryAt) {
+			if alarm = tryRebuildAlarm(); alarm != nil {
+				alarmRetryAt = time.Time{}
+			} else {
+				alarmRetryAt = now.Add(time.Minute)
+			}
+		}
 		d.mu.Lock()
 		req := d.supReq
 		d.supReq = false
@@ -1432,6 +1485,12 @@ func (d *Daemon) runMainLoop(ctx context.Context) {
 		if wait < 200*time.Millisecond {
 			wait = 200 * time.Millisecond
 		}
+		// 闹钟 loop 退出时 done 关闭：nil 通道在 select 里永久阻塞，
+		// 没有闹钟时这一路自然不触发。
+		var alarmDone <-chan struct{}
+		if alarm != nil {
+			alarmDone = alarm.done
+		}
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
@@ -1440,8 +1499,29 @@ func (d *Daemon) runMainLoop(ctx context.Context) {
 		case <-d.wake:
 			timer.Stop()
 		case <-timer.C:
+		case <-alarmDone:
+			timer.Stop()
+			if ctx.Err() != nil {
+				return
+			}
+			// 闹钟循环已死（连续 5 次等待失败退出）：立即重建，
+			// 恢复息屏唤醒；重建失败则 60 秒后重试，期间 report()
+			// 里暴露已死状态（A7-P2-29）。
+			alarm.close()
+			alarm = nil
+			d.setAlarmDead(true)
+			if alarm = tryRebuildAlarm(); alarm == nil {
+				alarmRetryAt = time.Now().Add(time.Minute)
+			}
 		}
 	}
+}
+
+// setAlarmDead 记录唤醒闹钟是否已死，供 report() 暴露（A7-P2-29）。
+func (d *Daemon) setAlarmDead(dead bool) {
+	d.mu.Lock()
+	d.alarmDead = dead
+	d.mu.Unlock()
 }
 
 func (d *Daemon) report() Report {
@@ -1454,6 +1534,7 @@ func (d *Daemon) report() Report {
 	}
 	// ids 与文案一次持锁取完：两段加锁中间被删会追加空字符串。
 	d.mu.Lock()
+	rep.AlarmDead = d.alarmDead
 	ids := make([]string, 0, len(d.alerts))
 	for id := range d.alerts {
 		ids = append(ids, id)

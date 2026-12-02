@@ -33,7 +33,7 @@ var (
 
 func wakeLockNameForInstance() string {
 	wakeLockNameOnce.Do(func() {
-		if root := parseDaemonRoot(os.Args); root != "" {
+		if root := parseDaemonRoot(os.Getpid(), os.Args); root != "" {
 			sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s", os.Geteuid(), root)))
 			wakeLockName = "ayu-go-" + hex.EncodeToString(sum[:4])
 		}

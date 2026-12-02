@@ -286,7 +286,7 @@ func (d *Daemon) execTask(t Task, notifyOnFail bool) (rc int, out string) {
 			d.lg.Printf("任务 %s 本次输出（任务日志不可用，仅保留尾部）:\n%s", t.Name, tail.String())
 		}
 	}()
-	cmdline, resolveErr := taskCommand(t.Cmd, t.Dir)
+	cmdline, resolveErr := taskCommand(t.Cmd, t.Dir, d.lg.Printf)
 	if resolveErr != nil {
 		fmt.Fprintf(w, "\n===== %s 开始 =====\n$ %s\n启动失败: %v\n退出码 127\n", time.Now().Format("2006-01-02 15:04:05"), t.Cmd, resolveErr)
 		d.finishTask(t.ID, 127)
@@ -458,6 +458,19 @@ func (d *Daemon) cmdAddTask(r Request) Response {
 	t.Trigger = tr.Spec()
 	if strings.TrimSpace(t.Cmd) == "" {
 		return Response{Msg: "命令不能为空"}
+	}
+	// 与 cmdAddProgram 同款字段校验（A7-P2-1）：Name 含 NUL 会让
+	// notifyTaskFailed 的 exec 直接拒绝传参，该任务的失败通知永久
+	// 发不出去；超大 Cmd 写进 ayu.json 后每次 snapshot()/report()
+	// 都深拷贝它；相对 Dir 让任务以守护进程未定义的 cwd 运行。
+	if hasControlRune(t.Name) || len([]rune(t.Name)) > 128 {
+		return Response{Msg: "任务名不能含控制字符、长度不超过 128 个字符"}
+	}
+	if len([]rune(t.Cmd)) > 65536 {
+		return Response{Msg: "命令太长（不超过 65536 个字符）"}
+	}
+	if t.Dir != "" && !filepath.IsAbs(t.Dir) {
+		return Response{Msg: "工作目录要写绝对路径"}
 	}
 	if t.Dir != "" {
 		if fi, err := os.Stat(t.Dir); err != nil || !fi.IsDir() {

@@ -207,6 +207,30 @@
                 android:textColor="@color/text_primary"
                 android:inputType="textUri" />
 
+            <!-- 日志目录或文件（1.0.118 起是目录，1.0.119 起也能填文件）：
+                 填目录 → 日志写到 <目录>/<标识>.log；填以 .log 结尾的完整路径 →
+                 就读/写那个文件本身（比如 start.sh 自己写的 run.log）；
+                 不填默认跟配置走 -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="日志目录或文件（可空，默认跟配置走）"
+                android:textSize="13sp"
+                android:textColor="@color/text_secondary" />
+
+            <EditText
+                android:id="@+id/et_log_dir"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="15sp"
+                android:textColor="@color/text_primary"
+                android:inputType="textUri" />
+
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -263,7 +287,7 @@
                 android:text="保存服务"
                 android:textSize="16sp"
                 android:textStyle="bold"
-                android:textColor="@color/primary_btn_text" />
+                android:textColor="@color/text_primary" />
 
             <Button
                 android:stateListAnimator="@null"

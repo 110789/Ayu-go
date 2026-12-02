@@ -43,8 +43,6 @@
     <!-- 状态卡蓝渐变（1.0.49 起，运行中状态用；未运行仍是 bg_status_card_off 的浅灰） -->
 
     <!-- 主按钮：蓝底白字 -->
-    <color name="primary_btn_bg">#3482ff</color>
-    <color name="primary_btn_text">#ffffffff</color>
 
     <!-- 兼容旧名字（有引用残留时仍显示正确） -->
     <color name="input_border">#8cffffff</color>
@@ -62,8 +60,10 @@
     <color name="glass_pill_fill">#8cffffff</color>
     <!-- 液态玻璃（1.0.61 起）：底暗边 + 斜向反光；1.0.62 起斜向反光加亮、底暗边停用（卡片黑影就是它） -->
     <color name="glass_sheen_diag">#73ffffff</color>
-    <color name="primary_btn_top">#6aa7ff</color>
-    <color name="primary_rim">#66ffffff</color>
+    <!-- 主按钮去蓝（1.0.114 起）：中性底 + 灰边，不再是蓝渐变 -->
+    <color name="btn_neutral_top">#ffffff</color>
+    <color name="btn_neutral_bg">#f4f4f6</color>
+    <color name="btn_neutral_border">#e0e0e5</color>
     <color name="switch_off">#40808db8</color>
     <color name="switch_on">#34c759</color>
     <!-- 顶栏新设计（1.0.72 起，按用户发的图）：圆环 + 两个小卡片 + 波纹线 -->
@@ -71,17 +71,15 @@
     <color name="ring_arc">#3a86ff</color>
     <color name="ring_check">#2f7bff</color>
     <color name="icon_pulse">#1faa6b</color>
-    <color name="icon_server">#2f6fed</color>
+    <color name="icon_stop">#e5484d</color>
     <!-- 面板画布底色（A6-P2-5）：跟随深浅，浅色 #F5F5F7、深色 #000000 -->
     <color name="panel_bg">#F5F5F7</color>
     <color name="icon_circle_green_bg">#e6f6ee</color>
-    <color name="icon_circle_blue_bg">#e8f0fe</color>
+    <color name="icon_circle_red_bg">#fdecec</color>
     <color name="pill_fill">#ffffff</color>
     <color name="pill_border">#ececf0</color>
     <color name="pill_selected_fill">#e8f1ff</color>
-    <color name="pill_selected_border">#bcd6ff</color>
-    <color name="pill_gray_fill">#f0f0f2</color>
-    <color name="pill_gray_border">#d8d8de</color>
+    <color name="pill_red_fill">#fdecec</color>
     <color name="waves">#e9e9ee</color>
     <!-- 服务图标（1.0.74 起）：六组主色，图标名按组取 tint + bg -->
     <color name="dot_running">#22a06b</color>

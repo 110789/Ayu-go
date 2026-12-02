@@ -14,7 +14,7 @@ import (
 
 const appName = "Ayu-go"
 
-var version = "2.1.24"
+var version = "2.1.29"
 
 func main() {
 	args := os.Args[1:]
@@ -170,6 +170,12 @@ func ensureDaemon(p Paths) error {
 		if !stopped {
 			return fmt.Errorf("旧守护进程仍在退出，请稍后重试")
 		}
+	} else if strings.Contains(err.Error(), peerRefusedMsg) {
+		// ping 被拒（而非连不上）：已有守护进程在跑，但它只接受
+		// 所属用户的连接——通常是 root 守护进程 + 非 root 直接跑
+		// CLI。别静默起第二个分 UID 的影子实例（A7-P2-10），明确
+		// 报错、让用户用 root 或 AYU_AUTO_ELEVATE=1 运行。
+		return fmt.Errorf("守护进程拒绝连接：它只允许所属用户连接（当前 UID %d）；请用 root 运行，或设置 AYU_AUTO_ELEVATE=1 让命令自动提权", os.Geteuid())
 	}
 	if err := retireDuplicateDaemons(p, 0); err != nil {
 		return err

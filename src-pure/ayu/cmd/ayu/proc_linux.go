@@ -146,14 +146,31 @@ func exeMatches(pid int, own string) bool {
 
 // isDaemonOrBridge 判断进程的 argv 是不是守护进程自身或 IPC 桥：
 // 这两者的 cmdline 里含服务标识，必须跳过，免得被 Match 误认。
+// 只认守护进程二进制自身（A7-P2-3）：argv[0] 的 basename 须是
+// Ayu-go，且首个非选项参数是 daemon/ipc——旧的“argv 任一参数等于
+// daemon/ipc 即跳过”会把 `myapp daemon`、`node server.js ipc` 这类
+// 无关进程也跳过，scanCmdline 就认不出正在跑的 app 服务，监督器
+// 会重复拉起一个副本。
 func isDaemonOrBridge(pid int) bool {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
 	if err != nil {
 		return false
 	}
-	for _, arg := range strings.Split(strings.TrimRight(string(b), "\x00"), "\x00") {
-		if arg == "daemon" || arg == "ipc" {
+	argv := strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
+	if len(argv) == 0 || filepath.Base(argv[0]) != "Ayu-go" {
+		return false
+	}
+	for i := 1; i < len(argv); i++ {
+		switch {
+		case argv[i] == "--dir" || argv[i] == "-d":
+			// 带值的选项：跳过它的参数值。
+			i++
+		case strings.HasPrefix(argv[i], "--dir="):
+		case strings.HasPrefix(argv[i], "-"):
+		case argv[i] == "daemon" || argv[i] == "ipc":
 			return true
+		default:
+			return false
 		}
 	}
 	return false
@@ -322,6 +339,11 @@ func peerAllowed(c net.Conn) bool {
 	cred, err := unixPeerCred(c)
 	return err == nil && cred.Uid == uint32(os.Geteuid())
 }
+
+// peerRefusedMsg 是守护进程拒绝非所属用户连接时回的文案；ensureDaemon
+// 靠它区分“被拒”（应明确报错、不要静默起影子实例）与“连不上”
+// （没有守护进程在跑，正常拉起）。
+const peerRefusedMsg = "拒绝访问：只允许守护进程所属用户连接"
 
 type winsize struct {
 	Row, Col, X, Y uint16

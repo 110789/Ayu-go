@@ -11,9 +11,9 @@ import (
 // otherwise the runtime is discovered the same way tasks discover theirs
 // (PATH, PREFIX and the script's own installation layout). No interpreter
 // path is ever hard-coded to a specific app or package.
-func scriptInterpreter(script, workDir string) (string, []string, error) {
+func scriptInterpreter(script, workDir string, warnf func(format string, a ...any)) (string, []string, error) {
 	ext := strings.ToLower(filepath.Ext(script))
-	if header := taskShebang(script); len(header) > 0 {
+	if header := taskShebang(script, warnf); len(header) > 0 {
 		named, args := resolveShebangRuntime(header)
 		if named != "" && isRuntimeForExtension(named, ext) {
 			if executableFile(named) {

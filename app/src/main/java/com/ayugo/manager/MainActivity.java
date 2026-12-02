@@ -39,11 +39,11 @@ public class MainActivity extends Activity {
     private int currentTab; // 0 服务 1 任务 2 设置
     private int svcFilter = 1; // 0 全部 1 仅运行中 2 仅已停止（1.0.74 起默认只显示运行中的）
 
-    private TextView pillRunningValue, pillTotalValue, statusText;
+    private TextView pillRunningValue, pillStoppedValue, statusText;
     private TextView ksuStatusTitle, ksuStatusSub;
     private View ksuStatusCard;
     private RingView statusRing;
-    private LinearLayout pillRunning, pillTotal;
+    private LinearLayout pillRunning, pillStopped;
     // 1.0.72：圆环蓝弧的比例（运行数/总数），applyReport 里算、setKsuStatus 里画。
     private float statusRingFraction = 0f;
     // 1.0.101：设置页守护进程卡按设计稿拆成三行：右上状态徽标 + 管理目录 + 配置。
@@ -64,19 +64,12 @@ public class MainActivity extends Activity {
     private FrameLayout navContainer;
     private Button btnStatusAction;
     private View fabAdd;
-    // 1.0.102：FAB 显隐（滑动就显示、不操作就隐藏）：只要在滑动（任意方向）或点按列表，
-    // FAB 就显示并重启动闲计时；2 秒无滚动/点按就自动藏起来。
-    // fabIdleHidden = 闲计时已到，FAB 应藏起来；最终显隐还要看页签（设置页不显示）
+    // 1.0.113：FAB 显隐改回方向式（下滑隐藏、上滑显示）：下滚超过 4px 藏，
+    // 上滚超过 4px 或回到顶部就显示；4px 以内算抖动，不动。
+    // fabScrollHidden = 下滑后 FAB 应藏起来；最终显隐还要看页签（设置页不显示）
     // 与状态条（状态条在时不显示），见 updateFabVisibility()。
-    private boolean fabIdleHidden = false;
+    private boolean fabScrollHidden = false;
     private boolean fabShown = true; // FAB 当前是不是显示着（动画状态，避免重复起动画）
-    private static final long FAB_IDLE_MS = 2000; // 闲置多久藏 FAB
-    // 1.0.102：闲计时一到就藏 FAB。onDestroy 里 uiHandler.removeCallbacksAndMessages(null)
-    // 已会撤掉它，不会跑到销毁后。
-    private final Runnable idleHideRunnable = () -> {
-        fabIdleHidden = true;
-        updateFabVisibility();
-    };
     private EditText etInterval, etRootDir;
     private TextView tvNotifyHint;
     private Switch swAutostart;
@@ -90,6 +83,13 @@ public class MainActivity extends Activity {
     private boolean autostartBusy = false;
     private boolean suppressAutostartSwitch = false;
     private volatile boolean bootstrapping = false;
+    // A7-P2-13：排队中的 bootstrap（in-flight 的 bootstrap 完成后用它再跑一次，
+    // 免得 doSaveDir 末尾的 bootstrap(dir) 被 bootstrapping==true 静默吞掉）。
+    // pendingBootstrapRoot 为 null 表示“用存下的目录”；新请求到来时覆盖旧的排队项，
+    // 但 A8-P2-10 例外：空目录的排队请求不能覆盖已排队的显式目录请求。
+    private volatile boolean pendingBootstrap = false;
+    private volatile String pendingBootstrapRoot = null;
+    private volatile boolean pendingBootstrapQuiet = false;
     private volatile boolean refreshRunning = false;
     private int refreshFailCount = 0; // J-P1-10：连续刷新失败计数
     // 1.0.66：当前展开操作按钮的服务 id（同一时间只展开一张卡）；null = 全部收起。
@@ -107,6 +107,8 @@ public class MainActivity extends Activity {
         // 1.0.70：主题切换会重建 Activity，恢复筛选与展开状态（B8）。
         if (savedInstanceState != null) {
             svcFilter = savedInstanceState.getInt("svcFilter", 1);
+            // 1.0.114：两格是严格二态开关，没有“全部”态；旧存档里若是 0，钳到 1。
+            if (svcFilter == 0) svcFilter = 1;
             expandedSvcId = savedInstanceState.getString("expandedSvcId");
             currentTab = savedInstanceState.getInt("currentTab", 0);
         }
@@ -116,13 +118,13 @@ public class MainActivity extends Activity {
         UiHelper.applyInsets(findViewById(R.id.root_layout));
 
         pillRunningValue = findViewById(R.id.pill_running_value);
-        pillTotalValue = findViewById(R.id.pill_total_value);
+        pillStoppedValue = findViewById(R.id.pill_stopped_value);
         ksuStatusTitle = findViewById(R.id.ksu_status_title);
         ksuStatusSub = findViewById(R.id.ksu_status_sub);
         ksuStatusCard = findViewById(R.id.ksu_status_card);
         statusRing = findViewById(R.id.status_ring);
         pillRunning = findViewById(R.id.pill_running);
-        pillTotal = findViewById(R.id.pill_total);
+        pillStopped = findViewById(R.id.pill_stopped);
         settingsDaemonState = findViewById(R.id.settings_daemon_state);
         settingsRootValue = findViewById(R.id.settings_root_value);
         settingsConfigValue = findViewById(R.id.settings_config_value);
@@ -168,31 +170,24 @@ public class MainActivity extends Activity {
                 }
             });
         }
-        // 1.0.102：FAB 显隐（滑动就显示、不操作就隐藏）：整页共用一个 ScrollView，
-        // 三页都在里面；设置页本来就不显示 FAB，滚动/点按回调里直接跳过。
+        // 1.0.113：FAB 显隐改回方向式（下滑隐藏、上滑显示）：整页共用一个 ScrollView，
+        // 三页都在里面；设置页本来就不显示 FAB，滚动回调里直接跳过（onMainScroll 里判）。
         // minSdk 26，setOnScrollChangeListener（API 23+）不用再判版本。
         android.widget.ScrollView mainScroll = findViewById(R.id.main_scroll);
         if (mainScroll != null) {
             mainScroll.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) ->
                     onMainScroll(scrollY, oldScrollY));
-            // 1.0.102：点按列表也算操作：任务列表短、滑不动时，点一下列表区域
-            // 就把 FAB 叫回来。返回 false 不拦截事件，卡片点击与滚动照常。
-            mainScroll.setOnTouchListener((v, event) -> {
-                if (event.getAction() == android.view.MotionEvent.ACTION_DOWN) noteFabActivity();
-                return false;
-            });
         }
         pillRunning.setOnClickListener(v -> {
             showTab(0);
-            // 1.0.51：筛选栏拿掉后，点“运行中”格子在 运行中 ⇄ 已停止 之间切换。
-            svcFilter = (svcFilter == 1) ? 2 : 1;
-            updateStatSelection();
+            // 1.0.114：严格二态开关——点“运行中”就只看运行中的，没有回到全部。
+            svcFilter = 1;
             renderServices();
         });
-        pillTotal.setOnClickListener(v -> {
+        pillStopped.setOnClickListener(v -> {
             showTab(0);
-            svcFilter = 0;
-            updateStatSelection();
+            // 1.0.114：点“未运行”就只看已停止的，没有回到全部。
+            svcFilter = 2;
             renderServices();
         });
         btnStatusAction.setOnClickListener(v -> bootstrap());
@@ -260,7 +255,21 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (client != null) refreshReport(false);
+        // A8-P1-2：从 AddServiceActivity 点“立即重启”回来时，重启还在
+        // 后台跑；先立即刷一次（旧状态），再 8 秒后补刷一次，重启完成
+        // 后的新状态才能显示出来。restartPending 用完即清。
+        if (prefs().getBoolean("restart_pending", false)) {
+            prefs().edit().remove("restart_pending").apply();
+            if (client != null) refreshReport(false);
+            uiHandler.postDelayed(() -> refreshReport(false), 8000);
+        } else if (client != null) {
+            refreshReport(false);
+        } else if (daemonWanted && !bootstrapping) {
+            // A8-P2-7：1.0.117 拿掉底栏后，Magisk 里授了 root 再回 App
+            // 什么也不会发生（以前 onResume 只在 client!=null 时刷新）。
+            // 回前台时没连上又想要守护进程，就静默重连一次；不恢复底栏。
+            bootstrap(null, true);
+        }
         refreshNotifyHint();
     }
 
@@ -278,6 +287,8 @@ public class MainActivity extends Activity {
         uiHandler.removeCallbacksAndMessages(null);
         if (statusBar != null) statusBar.removeCallbacks(hideStatusRunnable);
         if (fabAdd != null) fabAdd.animate().cancel(); // 1.0.101：FAB 滑入滑出动画别带到销毁后
+        // A7-P2-18：底栏指示块动画也在销毁时取消（只取消 FAB 不够）。
+        if (tabIndicatorAnim != null) tabIndicatorAnim.cancel();
         super.onDestroy();
     }
 
@@ -289,9 +300,10 @@ public class MainActivity extends Activity {
         // 添加服务的悬浮钮在服务页和任务页显示，设置页隐藏（1.0.52 起）。
         // 1.0.99：状态条在时不把 + 钮放回来——原来切页就无条件 VISIBLE，粘住的带重试状态条
         // 会被 FAB 盖住（FAB 是 Button，默认 stateListAnimator 带 z 值，盖在 elevation 0 的条上面）。
-        // 1.0.102：切页时 FAB 先显示，再按闲计时走（设置页不显示、不计时），
-        // 显隐统一走 noteFabActivity()。
-        noteFabActivity();
+        // 1.0.113：切页时 FAB 先显示（设置页不显示），方向状态清掉，
+        // 显隐统一走 updateFabVisibility()。
+        fabScrollHidden = false;
+        updateFabVisibility();
         setTabStyle(tabServices, tabServicesIcon, tabServicesLabel, tab == 0);
         setTabStyle(tabTasks, tabTasksIcon, tabTasksLabel, tab == 1);
         setTabStyle(tabSettings, tabSettingsIcon, tabSettingsLabel, tab == 2);
@@ -433,35 +445,30 @@ public class MainActivity extends Activity {
     private void hideStatus() {
         statusBar.removeCallbacks(hideStatusRunnable);
         statusBar.setVisibility(View.GONE);
-        // 1.0.102：关条后 FAB 先显示，再按闲计时走（设置页不放回），走 noteFabActivity()。
-        noteFabActivity();
+        // 1.0.113：关条后 FAB 按当前滚动方向状态放回（设置页不放回），走 updateFabVisibility()。
+        updateFabVisibility();
     }
 
-    /** 1.0.102：整页 ScrollView 的滚动回调：不分上下方向，只要在滑动就显示 FAB
-     *  并重启动闲计时；停下 2 秒无操作，闲计时一到就藏起来。
-     *  1.0.104：设置页滚动也走 noteFabActivity()，它会把 FAB 藏掉（不再只跳过）。 */
+    /** 1.0.113：整页 ScrollView 的滚动回调（方向式）：下滚超过 4px 藏 FAB，
+     *  上滚超过 4px 或回到顶部就显示；4px 以内算抖动，不动。
+     *  设置页滚动也走这里，updateFabVisibility() 会把它藏掉。 */
     private void onMainScroll(int scrollY, int oldScrollY) {
-        noteFabActivity();
-    }
-
-    /** 1.0.102：FAB“有操作”：显示 FAB 并重启动闲计时（2 秒无操作就藏）。
-     *  滚动（任意方向）、点按列表、切页、关状态条都走这里。
-     *  1.0.104：设置页不能只 return——1.0.103 在这里直接返回，没调
-     *  updateFabVisibility()，服务/任务页显示着的 FAB 切到设置页后没人藏，
-     *  就逗留在设置页上。闲计时已在上面撤掉，这里再走 updateFabVisibility()
-     *  立即把它藏掉（隐藏直接消失，不跑动画），不排新计时。 */
-    private void noteFabActivity() {
-        uiHandler.removeCallbacks(idleHideRunnable);
         if (currentTab == 2) {
             updateFabVisibility();
             return;
         }
-        fabIdleHidden = false;
+        int dy = scrollY - oldScrollY;
+        if (dy > 4) {
+            fabScrollHidden = true;
+        } else if (dy < -4 || scrollY == 0) {
+            fabScrollHidden = false;
+        } else {
+            return; // 死区内抖动，不动
+        }
         updateFabVisibility();
-        uiHandler.postDelayed(idleHideRunnable, FAB_IDLE_MS);
     }
 
-    /** 1.0.102：FAB 最终显隐 = 页签不是设置 × 状态条不在 × 闲计时未到。
+    /** 1.0.113：FAB 最终显隐 = 页签不是设置 × 状态条不在 × 没在下滑隐藏状态。
      *  显示用 200ms 滑入动画（translationY + alpha），每次先 cancel 上一次动画，
      *  快速滚动时动画不打架。
      *  1.0.103：隐藏直接消失，不跑动画（用户要求）；先 cancel 正在跑的动画，
@@ -470,7 +477,7 @@ public class MainActivity extends Activity {
         if (fabAdd == null) return;
         boolean want = currentTab != 2
                 && (statusBar == null || statusBar.getVisibility() != View.VISIBLE)
-                && !fabIdleHidden;
+                && !fabScrollHidden;
         if (want == fabShown) return;
         fabShown = want;
         fabAdd.animate().cancel();
@@ -499,7 +506,17 @@ public class MainActivity extends Activity {
     /** quiet=true 时不弹“正在连接守护进程…”：守护进程开关拨动时开关本身和设置页状态已够说明，
      *  不再多弹一条浮动提示。失败的提示（带重试按钮）不受影响，照常弹。 */
     private void bootstrap(String explicitRoot, boolean quiet) {
-        if (bootstrapping) return;
+        // A7-P2-13：in-flight 的 bootstrap 正在跑时不再静默丢掉新请求，
+        // 而是把它排队（后来者覆盖先排队的），in-flight 结束后在 finally 里再跑一次。
+        if (bootstrapping) {
+            // A8-P2-10：空目录请求不能覆盖已排队的显式目录请求，否则新守护
+            // 进程会用旧目录启动、与开机脚本指向的新目录分叉（静默分叉）。
+            if (explicitRoot == null && pendingBootstrapRoot != null) return;
+            pendingBootstrap = true;
+            pendingBootstrapRoot = explicitRoot;
+            pendingBootstrapQuiet = quiet;
+            return;
+        }
         bootstrapping = true;
         btnStatusAction.setEnabled(false);
         if (!quiet) showStatus("正在连接守护进程…", false);
@@ -544,22 +561,35 @@ public class MainActivity extends Activity {
                     UiHelper.runOnUiSafe(this, () -> {
                         setKsuStatus(2, firstTime ? "请授予本软件root权限" : "没有 root 权限");
                         setDaemonSwitchDisplay(false);
+                        // 1.0.117：守护进程没起来时设置页徽标也纠成“已退出”，
+                        // 别让它停在布局默认的“运行中”。
+                        setSettingsDaemon(false, rootDir.isEmpty() ? DaemonManager.FIXED_ROOT : rootDir, "");
                         if (firstTime) {
                             showStatus("请授予本软件root权限", true);
-                        } else {
-                            showStatus("守护进程没有起来", true);
                         }
                     });
                 } else {
                     UiHelper.runOnUiSafe(this, () -> {
                         setKsuStatus(2, "守护进程没起来");
                         setDaemonSwitchDisplay(false);
+                        setSettingsDaemon(false, rootDir.isEmpty() ? DaemonManager.FIXED_ROOT : rootDir, "");
                         showStatus("守护进程起不来：" + msg, true);
                     });
                 }
             } finally {
                 bootstrapping = false;
-                UiHelper.runOnUiSafe(this, () -> btnStatusAction.setEnabled(true));
+                // A7-P2-13：finally 在工作线程里，跑排队的 bootstrap 须回主线程
+                //（bootstrap 会碰 btnStatusAction / showStatus）。
+                UiHelper.runOnUiSafe(this, () -> {
+                    btnStatusAction.setEnabled(true);
+                    if (pendingBootstrap) {
+                        pendingBootstrap = false;
+                        String queuedRoot = pendingBootstrapRoot;
+                        boolean queuedQuiet = pendingBootstrapQuiet;
+                        pendingBootstrapRoot = null;
+                        bootstrap(queuedRoot, queuedQuiet);
+                    }
+                });
             }
         }).start();
     }
@@ -587,6 +617,8 @@ public class MainActivity extends Activity {
                     refreshFailCount = 0;
                     UiHelper.runOnUiSafe(this, () -> {
                         client = null;
+                        // 1.0.117：守护进程连不上时设置页徽标也纠成“已退出”。
+                        setSettingsDaemon(false, rootDir.isEmpty() ? DaemonManager.FIXED_ROOT : rootDir, lastConfigPath);
                         showStatus("守护进程连不上了，点重试可以重新连接。", true);
                     });
                 }
@@ -601,10 +633,9 @@ public class MainActivity extends Activity {
         int running = 0;
         for (Models.Svc s : rep.services) if (s.running) running++;
         pillRunningValue.setText(String.valueOf(running));
-        pillTotalValue.setText(String.valueOf(rep.services.size()));
+        pillStoppedValue.setText(String.valueOf(rep.services.size() - running));
         // 1.0.72：圆环蓝弧 = 运行数/总数。
         statusRingFraction = rep.services.isEmpty() ? 0f : (float) running / rep.services.size();
-        updateStatSelection();
         // 用户正在输入监督间隔时不回填，不然刚输的数字会被定时刷新重置
         if (!etInterval.hasFocus()) etInterval.setText(String.valueOf(rep.checkSec));
         lastConfigPath = rep.configPath;
@@ -622,7 +653,25 @@ public class MainActivity extends Activity {
                     // 执行前复核：用户拨关后又立刻拨回开、bootstrap 已重连时，
                     // 这条旧 quit 不能杀掉刚拉起的守护进程。
                     if (daemonWanted || client != null) return;
-                    try { c.cmd("quit"); } catch (Exception ignored) {}
+                    // A8-P2-8：quit 失败不能当成已退出——ping 核实一次。
+                    // 还活着：开关推回开（守护进程实际还在跑）、提示重试；
+                    // 下次回前台时 onResume 会静默重连（A8-P2-7）。
+                    // 结构限制：上面已同步把界面清成“已退出”，这条失败路
+                    // 径只能靠 toast 纠正，不能把“已退出”再无声改回去。
+                    boolean dead = false;
+                    try { c.cmd("quit"); dead = true; } catch (Exception ignored) {}
+                    if (!dead) {
+                        boolean alive = false;
+                        try { c.ping(); alive = true; } catch (Exception ignored2) {}
+                        dead = !alive;
+                    }
+                    if (!dead) {
+                        UiHelper.runOnUiSafe(this, () -> {
+                            daemonWanted = true;
+                            setDaemonSwitch(true);
+                            toast("退出失败，请重试");
+                        });
+                    }
                 }).start();
             }
         } else {
@@ -640,16 +689,6 @@ public class MainActivity extends Activity {
         if (pendingRefresh) {
             pendingRefresh = false;
             refreshReport(false);
-        }
-    }
-
-    private void updateStatSelection() {
-        // 1.0.72：筛选用顶栏两个小卡片表示——全部时都不高亮；运行中时“运行中”卡片蓝底高亮；
-        // 已停止时同一卡片灰底高亮。
-        if (pillRunning != null) {
-            pillRunning.setBackgroundResource(svcFilter == 1
-                    ? R.drawable.bg_pill_selected
-                    : (svcFilter == 2 ? R.drawable.bg_pill_selected_gray : R.drawable.bg_pill));
         }
     }
 
@@ -687,7 +726,9 @@ public class MainActivity extends Activity {
             servicesContainer.addView(card);
         }
         if (shown == 0) {
-            servicesContainer.addView(simpleText("没有符合的服务，点筛选条或上面的数字格取消筛选"));
+            // 1.0.114：没有取消筛选的路了，按当前格子说清楚。
+            servicesContainer.addView(simpleText(svcFilter == 1 ? "没有正在运行的服务"
+                    : (svcFilter == 2 ? "没有未运行的服务" : "暂无服务")));
             return;
         }
         // 1.0.70：每次渲染后下一帧就自动再画一次（post()，不是 300ms 定时）。
@@ -932,8 +973,7 @@ public class MainActivity extends Activity {
         btns.addView(smallButton("重启", v -> runCmd("restart", s.id)));
         btns.addView(smallButton("编辑", v -> openEditService(s)));
         Button del = smallButton("删除", v -> confirmDeleteService(s));
-        del.setTextColor(getColor(R.color.danger));
-        del.setTypeface(null, android.graphics.Typeface.BOLD); // 删除用红字 + 加粗，和主操作区分
+        del.setTypeface(null, android.graphics.Typeface.BOLD); // 只去红字，加粗保留（和以前一样）
         btns.addView(del);
         noTrailingMargin(btns);
         sec.addView(btns);
@@ -1036,8 +1076,7 @@ public class MainActivity extends Activity {
         btns.addView(smallButton("日志", v -> openLog(t.name, t.logPath)));
         btns.addView(smallButton("编辑", v -> openEditTask(t)));
         Button del = smallButton("删除", v -> confirmDeleteTask(t));
-        del.setTextColor(getColor(R.color.danger));
-        del.setTypeface(null, android.graphics.Typeface.BOLD); // 删除用红字 + 加粗，和主操作区分
+        del.setTypeface(null, android.graphics.Typeface.BOLD); // 只去红字，加粗保留（和以前一样）
         btns.addView(del);
         noTrailingMargin(btns);
         sec.addView(btns);
@@ -1111,12 +1150,10 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    /** 主操作（立即运行/启动）：蓝底白字，加粗；浅色深色都用资源里的同名色，
-     * 跟随系统深浅，不再运行时算色。 */
+    /** 主操作（立即运行/启动）：1.0.113 起与普通按钮同底同色，只加粗——
+     * 用户要求按键不显示颜色，蓝底白字不再用。 */
     private Button smallButtonPrimary(String text, View.OnClickListener onClick) {
         Button b = smallButton(text, onClick);
-        b.setBackgroundResource(R.drawable.bg_chip_primary);
-        b.setTextColor(getColor(R.color.primary_btn_text));
         b.setTypeface(null, android.graphics.Typeface.BOLD);
         return b;
     }
@@ -1143,6 +1180,7 @@ public class MainActivity extends Activity {
         i.putExtra("auto", s.auto);
         i.putExtra("restart", s.restart);
         i.putExtra("log", s.log);
+        i.putExtra("log_dir", s.logDir); // 1.0.118：编辑时把日志目录带过去回填
         i.putExtra("icon", s.icon); // 1.0.74：编辑时把当前图标带过去回填选择器
         startActivity(i);
     }
@@ -1247,7 +1285,11 @@ public class MainActivity extends Activity {
         }
         new Thread(() -> {
             try {
-                String msg = c.cmd(cmd, args);
+                // A8-P1-3：restart 同步最坏要 17 秒以上，走 60 秒超时；
+                // 其他命令仍走默认 15 秒，别全局抬高。
+                String msg = "restart".equals(cmd)
+                        ? c.cmdTimeout(cmd, DaemonClient.RESTART_TIMEOUT_SEC, args)
+                        : c.cmd(cmd, args);
                 UiHelper.runOnUiSafe(this, () -> {
                     if (!msg.isEmpty()) toast(msg);
                     refreshReport(false);
@@ -1359,10 +1401,11 @@ public class MainActivity extends Activity {
                 }
                 doSaveDir(dir);
             } catch (Exception e) {
-                boolean hasRoot = DaemonManager.hasRoot();
+                // A7-P2-12：检查失败无条件提示——用户主动点了保存，状态条消失后
+                // 不能静默。root 提示只弹一次的规则管的是授权弹窗，不管这条失败反馈。
                 UiHelper.runOnUiSafe(this, () -> {
                     hideStatus();
-                    if (hasRoot) toast("检查失败，请重试");
+                    toast("检查失败，请重试");
                 });
             }
         }).start();
@@ -1615,10 +1658,29 @@ public class MainActivity extends Activity {
             return;
         }
         new Thread(() -> {
-            try { c.cmd("quit"); } catch (Exception ignored) {}
+            // A8-P2-8：quit 失败不能当成已退出——ping 核实一次。
+            // quit 发出去了但桥丢了响应、守护进程实际已死时，ping
+            // 不通，同样算死，别把已死的守护进程报成活着。
+            boolean dead = false;
+            try { c.cmd("quit"); dead = true; } catch (Exception ignored) {}
+            if (!dead) {
+                boolean alive = false;
+                try { c.ping(); alive = true; } catch (Exception ignored2) {}
+                dead = !alive;
+            }
+            final boolean daemonDead = dead;
             UiHelper.runOnUiSafe(this, () -> {
                 // 期间已经重连或换了 client（比如用户又把开关拨回开）：不是自己的就别动。
                 if (client != c) return;
+                if (!daemonDead) {
+                    // 守护进程还活着：别谎称已退出。开关推回开（字段与
+                    // 偏好一起恢复，不然下次 applyReport 又会清掉 client），
+                    // 守护进程留待用户再拨开关重试。
+                    daemonWanted = true;
+                    setDaemonSwitch(true);
+                    toast("退出失败，请重试");
+                    return;
+                }
                 client = null;
                 setKsuStatus(2, "守护进程已退出");
                 setDaemonSwitch(false);

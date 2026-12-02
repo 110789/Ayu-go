@@ -28,6 +28,7 @@ public class Models {
         public boolean auto;
         public boolean restart;
         public boolean log;
+        public String logDir = ""; // 1.0.118：自定义日志目录（""=默认跟配置走）
         public String logPath = "";
         public String icon = ""; // 1.0.74：服务图标名（""=自动，"none"=无图标，其余是内置图标名或 "letter"）
         public boolean gaveUp;
@@ -62,6 +63,7 @@ public class Models {
             s.auto = o.optBoolean("auto", false);
             s.restart = o.optBoolean("restart", false);
             s.log = o.optBoolean("log", false);
+            s.logDir = o.optString("log_dir", "");
             s.logPath = o.optString("log_path", "");
             s.icon = o.optString("icon", "");
             s.gaveUp = o.optBoolean("gave_up", false);

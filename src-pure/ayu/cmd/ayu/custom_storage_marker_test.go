@@ -15,6 +15,22 @@ import (
 // 旧配置只有在“从没设过自定义目录”时才能认领；设过自定义目录的，
 // 它就是迁移后留下的残留，必须 fail-closed。
 
+// hasCustomStorageMarker 是已删的生产函数（D7-G1）的测试等价物：
+// 只供测试判断标记是否存在且有效——标记文件存在且内容有效（Root
+// 对得上、StorageDir 非空）即为真，同时返回标记内容。标记损坏时
+// 返回 false；认领决策绝不能用它，要区分“不存在”与“存在但损坏”
+// 请走 lookupCustomStorageMarker（A6-P1-5）。
+func hasCustomStorageMarker(p Paths) (customStorageMarker, bool) {
+	m, err := readCustomStorageMarker(p)
+	if err != nil {
+		return customStorageMarker{}, false
+	}
+	if m.StorageDir == "" {
+		return customStorageMarker{}, false
+	}
+	return m, true
+}
+
 // plantCustomStorageMarker 在二进制旁种一份自定义目录标记（模拟之前
 // 某次 storage set 留下的），测试结束时删掉。
 func plantCustomStorageMarker(t *testing.T, p Paths, dir string) {

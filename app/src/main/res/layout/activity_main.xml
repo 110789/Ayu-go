@@ -54,6 +54,7 @@
                         android:layout_width="220dp"
                         android:layout_height="130dp"
                         android:layout_gravity="top|end"
+                        android:contentDescription="@null"
                         android:src="@drawable/ic_waves" />
 
                     <LinearLayout
@@ -111,7 +112,7 @@
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:background="@drawable/bg_pill"
+                                android:background="@drawable/bg_pill_ripple_blue"
                                 android:clickable="true"
                                 android:focusable="true"
                                 android:gravity="center_vertical"
@@ -165,12 +166,12 @@
                             </LinearLayout>
 
                             <LinearLayout
-                                android:id="@+id/pill_total"
+                                android:id="@+id/pill_stopped"
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
                                 android:layout_marginStart="12dp"
-                                android:background="@drawable/bg_pill"
+                                android:background="@drawable/bg_pill_ripple_red"
                                 android:clickable="true"
                                 android:focusable="true"
                                 android:gravity="center_vertical"
@@ -192,20 +193,20 @@
                                         <View
                                             android:layout_width="10dp"
                                             android:layout_height="10dp"
-                                            android:background="@drawable/bg_dot_blue" />
+                                            android:background="@drawable/bg_dot_red" />
 
                                         <TextView
                                             android:layout_width="wrap_content"
                                             android:layout_height="wrap_content"
                                             android:layout_marginStart="7dp"
-                                            android:text="服务总数"
+                                            android:text="未运行"
                                             android:textSize="15sp"
                                             android:textStyle="bold"
                                             android:textColor="@color/text_primary" />
                                     </LinearLayout>
 
                                     <TextView
-                                        android:id="@+id/pill_total_value"
+                                        android:id="@+id/pill_stopped_value"
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
                                         android:layout_marginTop="4dp"
@@ -218,9 +219,9 @@
                                 <ImageView
                                     android:layout_width="52dp"
                                     android:layout_height="52dp"
-                                    android:background="@drawable/bg_icon_circle_blue"
+                                    android:background="@drawable/bg_icon_circle_red"
                                     android:padding="12dp"
-                                    android:src="@drawable/ic_cube" />
+                                    android:src="@drawable/ic_stop" />
                             </LinearLayout>
                         </LinearLayout>
                     </LinearLayout>
@@ -312,15 +313,15 @@
                             android:id="@+id/settings_daemon_state"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:background="@drawable/bg_pill_running"
+                            android:background="@drawable/bg_pill"
                             android:paddingStart="12dp"
                             android:paddingEnd="12dp"
                             android:paddingTop="5dp"
                             android:paddingBottom="5dp"
-                            android:text="运行中"
+                            android:text="—"
                             android:textSize="13sp"
                             android:textStyle="bold"
-                            android:textColor="@color/svc_tint_green" />
+                            android:textColor="@color/text_secondary" />
                     </LinearLayout>
 
                     <View
@@ -350,7 +351,7 @@
                             android:layout_weight="1"
                             android:ellipsize="middle"
                             android:gravity="end"
-                            android:singleLine="true"
+                            android:maxLines="1"
                             android:text="—"
                             android:textColor="@color/text_primary"
                             android:textSize="13sp"
@@ -383,7 +384,7 @@
                             android:layout_weight="1"
                             android:ellipsize="middle"
                             android:gravity="end"
-                            android:singleLine="true"
+                            android:maxLines="1"
                             android:text="—"
                             android:textColor="@color/text_primary"
                             android:textSize="13sp"
@@ -544,7 +545,7 @@
                             android:elevation="0dp"
                             android:stateListAnimator="@null"
                             android:text="切换到这个目录"
-                            android:textColor="@color/primary_btn_text"
+                            android:textColor="@color/text_primary"
                             android:textSize="13sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -584,7 +585,7 @@
                             android:elevation="0dp"
                             android:stateListAnimator="@null"
                             android:text="保存"
-                            android:textColor="@color/primary_btn_text"
+                            android:textColor="@color/text_primary"
                             android:textSize="14sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -645,6 +646,7 @@
                 android:id="@+id/tab_services_icon"
                 android:layout_width="24dp"
                 android:layout_height="24dp"
+                android:contentDescription="服务"
                 android:src="@drawable/ic_home" />
 
             <TextView
@@ -674,6 +676,7 @@
                 android:id="@+id/tab_tasks_icon"
                 android:layout_width="24dp"
                 android:layout_height="24dp"
+                android:contentDescription="定时任务"
                 android:src="@drawable/ic_clock" />
 
             <TextView
@@ -702,6 +705,7 @@
                 android:id="@+id/tab_settings_icon"
                 android:layout_width="24dp"
                 android:layout_height="24dp"
+                android:contentDescription="设置"
                 android:src="@drawable/ic_sliders" />
 
             <TextView
@@ -731,11 +735,12 @@
         android:layout_marginBottom="96dp"
         android:background="@drawable/bg_fab"
         android:elevation="0dp"
+        android:stateListAnimator="@null"
         android:minWidth="0dp"
         android:minHeight="0dp"
         android:padding="0dp"
         android:text="+"
-        android:textColor="@android:color/white"
+        android:textColor="@color/text_primary"
         android:textSize="30sp" />
 
     <!-- 状态提示（1.0.54 起居中悬浮；1.0.55 起改到底部居中；1.0.99 起改竖排 + 抬到 FAB 上方：
@@ -784,7 +789,7 @@
             android:text="重试"
             android:textSize="13sp"
             android:textStyle="bold"
-            android:textColor="@color/primary_btn_text" />
+            android:textColor="@color/text_primary" />
     </LinearLayout>
 </FrameLayout>
 </FrameLayout>

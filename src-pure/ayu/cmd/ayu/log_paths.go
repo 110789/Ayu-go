@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Empty configuration retains the legacy, per-root log layout.
@@ -33,14 +34,27 @@ func managerLogDir(p Paths, c Config) string {
 }
 
 func serviceLogPath(p Paths, c Config, s Service) string {
+	// 1.0.118：服务自己填的日志目录优先（高于统一存放目录），
+	// 否则统一存放目录会把所有日志都收走，自定义路径等于白填。
+	// 1.0.119：填的值以 .log 结尾就当成完整文件路径原样用（比如
+	// start.sh 自己写的 run.log），否则按目录拼 <目录>/<标识>.log。
+	if s.LogDir != "" {
+		if strings.HasSuffix(strings.ToLower(s.LogDir), ".log") {
+			// A8-P2-3：值若已存在且是个目录（比如 1.0.119 之前被
+			// logs.service 误建出来的 run.log 目录），按目录语义走；
+			// 不存在或为普通文件时原样返回。
+			if fi, err := os.Stat(s.LogDir); err == nil && fi.IsDir() {
+				return filepath.Join(s.LogDir, s.ID+".log")
+			}
+			return s.LogDir
+		}
+		return filepath.Join(s.LogDir, s.ID+".log")
+	}
 	if c.StorageLayout == categorizedLayout && c.StorageDir != "" {
 		return filepath.Join(c.StorageDir, "日志", "服务", s.ID+".log")
 	}
 	if c.StorageDir != "" {
 		return filepath.Join(c.StorageDir, "service-"+s.ID+".log")
-	}
-	if s.LogDir != "" {
-		return filepath.Join(s.LogDir, s.ID+".log")
 	}
 	if c.LogDir != "" {
 		return filepath.Join(c.LogDir, "自定义程序", s.ID+".log")
@@ -212,19 +226,29 @@ func (d *Daemon) cmdSetServiceLogDir(r Request) Response {
 	if _, found := d.svcByID(id); !found {
 		return Response{Msg: "没有这个服务: " + id}
 	}
-	// 前置快筛：冲突请求别先走 validateLogDir 建目录（G-P2-43），
-	// 权威检查仍在下面的 mutate 闭包里。
-	if d.snapshot().StorageDir != "" {
-		return Response{Msg: "当前配置与日志共同存放，请使用主菜单 8 或 storage set 修改统一目录"}
-	}
-	dir, err := validateLogDir(r.Args[1])
-	if err != nil {
-		return result("", err)
-	}
-	err = d.mutate(func(c *Config) error {
-		if c.StorageDir != "" {
-			return fmt.Errorf("当前配置与日志共同存放，请使用主菜单 8 或 storage set 修改统一目录")
+	// 1.0.121（A8-P1-1）：值以 .log 结尾是完整文件路径，只校验其
+	// 父目录、不建目录——以前无条件 validateLogDir 会把 run.log
+	// 建成目录，服务随后启动失败（openLogFile 对目录报 is a directory）。
+	// 以 / 结尾仍按目录处理（后缀检查本身就不命中）。父目录是 / 时
+	// 不用校验（根目录本来就在，不建也不写探测文件）。
+	// A8-P2-1：删掉这里的 StorageDir 守卫（前置快筛与 mutate 闭包
+	// 里的检查都删），与 svc.add 和 serviceLogPath 的 LogDir 优先
+	// 设计一致；全局 logs.set（cmdSetLogRoot）的同款守卫保留。
+	v := r.Args[1]
+	dir := v
+	if v != "" && v != "-" && strings.HasSuffix(strings.ToLower(v), ".log") {
+		if parent := filepath.Dir(v); parent != "/" {
+			if _, err := validateLogDir(parent); err != nil {
+				return result("", err)
+			}
 		}
+		dir = filepath.Clean(v)
+	} else if d, err := validateLogDir(v); err != nil {
+		return result("", err)
+	} else {
+		dir = d
+	}
+	err := d.mutate(func(c *Config) error {
 		s := c.service(id)
 		if s == nil {
 			return fmt.Errorf("没有这个服务: %s", id)
@@ -232,7 +256,7 @@ func (d *Daemon) cmdSetServiceLogDir(r Request) Response {
 		s.LogDir = dir
 		return nil
 	})
-	return result("已保存服务日志目录；运行中的服务在下次启动时切换，旧日志保留", err)
+	return result("已保存服务日志路径；运行中的服务在下次启动时切换，旧日志保留", err)
 }
 
 // Used before spawning the daemon so daemon.out follows the persisted root,

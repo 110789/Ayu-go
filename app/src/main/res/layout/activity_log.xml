@@ -53,7 +53,21 @@
             android:text="刷新"
             android:textSize="15sp"
             android:textStyle="bold"
-            android:textColor="@color/primary_btn_text" />
+            android:textColor="@color/text_primary" />
+
+        <Button
+            android:stateListAnimator="@null"
+            android:elevation="0dp"
+            android:id="@+id/btn_clear_log"
+            android:layout_width="0dp"
+            android:layout_height="50dp"
+            android:layout_weight="1"
+            android:layout_marginStart="5dp"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/bg_button_secondary"
+            android:text="清理"
+            android:textSize="15sp"
+            android:textColor="@color/text_primary" />
 
         <Button
             android:stateListAnimator="@null"

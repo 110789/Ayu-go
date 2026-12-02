@@ -129,17 +129,43 @@ func findTaskRuntime(names []string, script, workDir string) string {
 	}
 	return ""
 }
-func taskShebang(script string) []string {
+// taskShebang 只读脚本首行，解析 #! 解释器与参数。
+// warnf（可为 nil）由调用方传入 daemon.log 的写入口：首行超长时
+// A8-P2-6 以前用标准库 log.Printf，警告只到进程 stderr、进不了
+// daemon.log；现在经 warnf 交回调用方记录。
+func taskShebang(script string, warnf func(format string, a ...any)) []string {
 	f, err := os.Open(script)
 	if err != nil {
 		return nil
 	}
 	defer f.Close()
-	// 整行读出来：4096 字节缓冲的 ReadLine 会把超长首行截断后静默
-	// 回退默认解释器（G-P2-57）。
+	// 首行分段读、累计超 1MB 就丢弃并回退默认解释器（A7-P2-2）：
+	// 旧的 ReadString 会把无换行的超大单行脚本完整读进内存。
+	// 与 legacy.go readLines 同款做法。
 	reader := bufio.NewReader(f)
-	line, err := reader.ReadString('\n')
-	if err != nil && line == "" {
+	var line []byte
+	tooLong := false
+	for {
+		frag, isPrefix, err := reader.ReadLine()
+		if !tooLong {
+			if len(line)+len(frag) > 1<<20 {
+				tooLong = true
+				line = nil
+			} else {
+				line = append(line, frag...)
+			}
+		}
+		if err != nil || !isPrefix {
+			break
+		}
+	}
+	if tooLong {
+		if warnf != nil {
+			warnf("脚本 %s 首行超过 1MB，已忽略 shebang、回退默认解释器", script)
+		}
+		return nil
+	}
+	if len(line) == 0 {
 		return nil
 	}
 	lineString := strings.TrimSpace(strings.TrimPrefix(string(line), "\ufeff"))
@@ -192,7 +218,7 @@ func isRuntimeForExtension(name, extension string) bool {
 	}
 	return false
 }
-func taskCommand(command, workDir string) (string, error) {
+func taskCommand(command, workDir string, warnf func(format string, a ...any)) (string, error) {
 	command = strings.TrimSpace(command)
 	first, rest, literal := taskFirstWord(command)
 	if !literal {
@@ -215,7 +241,7 @@ func taskCommand(command, workDir string) (string, error) {
 	}
 	var runtime string
 	var flags []string
-	header := taskShebang(script)
+	header := taskShebang(script, warnf)
 	if len(header) > 0 {
 		named, args := resolveShebangRuntime(header)
 		if isRuntimeForExtension(named, extension) {

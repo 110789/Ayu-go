@@ -140,13 +140,16 @@ func TestLogsPersistReportAndManagerSwitch(t *testing.T) {
 	if rep.LogDir != root || rep.LogRoot != root || st.LogDir != override || st.LogPath != filepath.Join(override, "sample.log") {
 		t.Fatalf("报告路径不正确: %+v %+v", rep, st)
 	}
-	// Old panel clients omit log_dir; even a supplied replacement cannot alter it.
-	s.LogDir = filepath.Join(t.TempDir(), "should-not-replace")
+	// 1.0.118 起：svc.add 的 UPSERT 也带 log_dir——显式给出的字段才改，
+	// 没给出的沿用旧值。旧客户端不发 log_dir 时旧值不动；新客户端
+	// 发了就按发的走（下面这行发了新值，持久化后就该是新值）。
+	replacement := filepath.Join(t.TempDir(), "should-not-replace")
+	s.LogDir = replacement
 	if r := d.cmdAddProgram(Request{Data: mustJSON(t, s)}); !r.OK {
 		t.Fatal(r)
 	}
 	c, err := configuredLogs(d.paths)
-	if err != nil || c.LogDir != root || c.service(s.ID).LogDir != override {
+	if err != nil || c.LogDir != root || c.service(s.ID).LogDir != replacement {
 		t.Fatalf("持久化失败: %+v %v", c, err)
 	}
 	restarted, err := newDaemon(d.paths)
@@ -189,13 +192,12 @@ func TestLogsCaptureLegacyAndGenericServices(t *testing.T) {
 			if err := os.Chmod(exe, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			s := Service{ID: kind, Kind: kind, Dir: dir, Exe: exeName}
+			s := Service{ID: kind, Kind: kind, Dir: dir, Exe: exeName, Log: true}
 			if kind != "app" {
 				s.Exe = exe
 			}
-			if kind == "program" {
-				s.Log = true // generic programs capture logs only when enabled (svc add defaults it on)
-			}
+			// 1.0.117：任何 kind 都只在勾选“保存运行日志”时才记服务日志
+			//（以前 script/app 不勾选也记；svc add 默认会把 Log 打开）。
 			firstLog := filepath.Join(dir, "run.log")
 			if kind != "app" {
 				firstLog = filepath.Join(d.paths.ProgLogDir(), kind+".log")

@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- 服务总数小卡片的立方体图标（1.0.84 起）：等距立方体描边，替换原来的服务器机架图标 -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="28dp" android:height="28dp"
-    android:viewportWidth="28" android:viewportHeight="28">
-    <path android:strokeColor="@color/brand_blue" android:strokeWidth="2.2"
-        android:strokeLineCap="round" android:strokeLineJoin="round"
-        android:pathData="M14,3 L23,8 L23,20 L14,25 L5,20 L5,8 Z M14,14 L5,8 M14,14 L23,8 M14,14 L14,25" />
-</vector>

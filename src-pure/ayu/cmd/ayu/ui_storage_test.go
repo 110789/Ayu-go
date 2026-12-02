@@ -19,7 +19,8 @@ func TestUnifiedStorageUIShowsCommonDirectoryAndServices(t *testing.T) {
 	if got := reportConfigPath(rep, Paths{Root: "/old"}); got != rep.ConfigPath {
 		t.Fatal(got)
 	}
-	if got := serviceReportedLogPath(rep, SvcStatus{ID: "proxy", LogDir: "/old/log"}); got != "/shared/我的目录/service-proxy.log" {
+	// 1.0.118 起：服务自填的日志目录优先于统一存放目录，展示的也是它。
+	if got := serviceReportedLogPath(rep, SvcStatus{ID: "proxy", LogDir: "/old/log"}); got != "/old/log/proxy.log" {
 		t.Fatal(got)
 	}
 	if got := taskReportedLogPath(rep, TaskStatus{ID: "job"}); got != "/shared/我的目录/task-job.log" {

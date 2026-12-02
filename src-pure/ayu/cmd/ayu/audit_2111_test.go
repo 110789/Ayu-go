@@ -432,7 +432,8 @@ func TestBootBackgroundRetryDoesNotBlockLaterServices(t *testing.T) {
 
 func TestRunStopCmdLogsOutput(t *testing.T) {
 	d := logsTestDaemon(t)
-	s := Service{ID: "x", Name: "X", StopCmd: "echo stop-output-marker; exit 3", StopTimeoutSec: 5}
+	// 1.0.117：停止命令的日志只在服务勾选“保存运行日志”时写。
+	s := Service{ID: "x", Name: "X", StopCmd: "echo stop-output-marker; exit 3", StopTimeoutSec: 5, Log: true}
 	d.runStopCmd(s)
 	logPath := filepath.Join(managerLogDir(d.paths, d.snapshot()), "daemon.log")
 	b, err := os.ReadFile(logPath)
@@ -444,5 +445,18 @@ func TestRunStopCmdLogsOutput(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "stop-output-marker") {
 		t.Fatalf("停止命令失败时日志里应有它的输出: %q", string(b))
+	}
+	// 没勾选就不写：同样失败的停止命令在 daemon.log 里留不下痕迹。
+	s2 := Service{ID: "y", Name: "Y", StopCmd: "echo stop-output-marker-off; exit 3", StopTimeoutSec: 5}
+	d.runStopCmd(s2)
+	b, err = os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "stop-output-marker-off") {
+		t.Fatalf("没勾选保存运行日志时不应记停止命令输出: %q", string(b))
+	}
+	if strings.Contains(string(b), "停止命令退出异常 Y") {
+		t.Fatalf("没勾选保存运行日志时不应记停止命令退出异常: %q", string(b))
 	}
 }

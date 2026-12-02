@@ -222,7 +222,7 @@
                 android:text="保存任务"
                 android:textSize="16sp"
                 android:textStyle="bold"
-                android:textColor="@color/primary_btn_text" />
+                android:textColor="@color/text_primary" />
 
             <Button
                 android:stateListAnimator="@null"

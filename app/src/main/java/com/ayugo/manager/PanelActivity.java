@@ -1,7 +1,9 @@
 package com.ayugo.manager;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.content.res.Configuration;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
@@ -34,6 +36,10 @@ public class PanelActivity extends Activity {
 
     private WebView webView;
     private boolean loadFailed = false;
+    // A7-P2-16：面板自身的 origin（intent 传进来的已归一化地址），
+    // shouldOverrideUrlLoading 用它判同站：同站留 WebView 内，非面板
+    // origin 的 http(s) 链接走外部浏览器。
+    private String panelUrl = "";
     // 1.0.88：当前视频全屏的自定义视图（非空 = 正在全屏）与它的回调。
     private android.view.View customView;
     private android.webkit.WebChromeClient.CustomViewCallback customViewCallback;
@@ -42,7 +48,9 @@ public class PanelActivity extends Activity {
 
     /** 面板地址归一化（卡片、编辑页、面板页三处共用）：
      *  空 + port>0 → http://127.0.0.1:port；全是数字 → 当作端口；
-     *  没写 http(s):// → 前面补 http://；否则原样；都空 → ""。 */
+     *  没写 http(s):// → loopback / 私网地址补 http://，其余主机补 https://；
+     *  否则原样；都空 → ""。
+     *  A7-P2-15：无 scheme 时不再一律补 http://（明文），公网域名默认走 https。 */
     public static String resolvePanelUrl(String url, int port) {
         String u = url == null ? "" : url.trim();
         if (u.isEmpty()) {
@@ -56,7 +64,44 @@ public class PanelActivity extends Activity {
         if (allDigits) return "http://127.0.0.1:" + u;
         if (u.regionMatches(true, 0, "http://", 0, 7)
                 || u.regionMatches(true, 0, "https://", 0, 8)) return u;
-        return "http://" + u;
+        return (isLocalOrPrivateHost(u) ? "http://" : "https://") + u;
+    }
+
+    /** 取无 scheme 地址里的 host（去端口、去路径、去 [ ]），判 loopback / 私网。
+     *  loopback：localhost、127.0.0.0/8、::1；私网：10/8、172.16/12、192.168/16。
+     *  其余 host（含单标签主机名、公网域名、公网 IP）一律不算本地。 */
+    private static boolean isLocalOrPrivateHost(String u) {
+        String host = u;
+        if (host.startsWith("[")) {
+            int close = host.indexOf(']');
+            if (close < 0) return false;
+            host = host.substring(1, close);
+        } else {
+            int cut = host.length();
+            int colon = host.indexOf(':');
+            if (colon >= 0 && colon < cut) cut = colon;
+            int slash = host.indexOf('/');
+            if (slash >= 0 && slash < cut) cut = slash;
+            host = host.substring(0, cut);
+        }
+        if (host.equalsIgnoreCase("localhost") || host.equals("::1")) return true;
+        String[] parts = host.split("\\.", -1);
+        if (parts.length != 4) return false;
+        int[] n = new int[4];
+        for (int i = 0; i < 4; i++) {
+            if (parts[i].isEmpty()) return false;
+            try {
+                n[i] = Integer.parseInt(parts[i]);
+            } catch (NumberFormatException e) {
+                return false;
+            }
+            if (n[i] < 0 || n[i] > 255) return false;
+        }
+        if (n[0] == 127) return true; // 127/8 loopback
+        if (n[0] == 10) return true; // 10/8
+        if (n[0] == 172 && n[1] >= 16 && n[1] <= 31) return true; // 172.16/12
+        if (n[0] == 192 && n[1] == 168) return true; // 192.168/16
+        return false;
     }
 
     @Override
@@ -91,6 +136,7 @@ public class PanelActivity extends Activity {
 
         String url = getIntent().getStringExtra("panel_url");
         if (url == null) url = "";
+        panelUrl = url;
 
         webView = findViewById(R.id.panel_webview);
         // 1.0.98：WebView 底色先垫面板底色（A6-P2-5：跟随深浅的颜色资源，
@@ -106,13 +152,30 @@ public class PanelActivity extends Activity {
             return;
         }
         // 面板是 JS 写的（流量、代理组、连接都是前端渲染），不开 JS 和
-        // DOM 存储跑不起来；链接留在本 WebView 里，别跳外部浏览器。
+        // DOM 存储跑不起来；同站链接留在本 WebView 里，非面板 origin 的
+        // 链接走外部浏览器（见 shouldOverrideUrlLoading，A7-P2-16）。
         webView.getSettings().setJavaScriptEnabled(true);
         webView.getSettings().setDomStorageEnabled(true);
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return false; // 本页内的跳转都留在 WebView 里
+                // A7-P2-16：非面板 origin 的 http(s) 链接走外部浏览器打开，
+                // 面板内只留同站跳转。返回键行为不动（1.0.85 起返回即退出面板）。
+                // 非 http(s)（如 tel:/mailto:）与相对链接不拦截，留给 WebView/系统处理。
+                if (request == null || request.getUrl() == null) return false;
+                Uri link = request.getUrl();
+                String scheme = link.getScheme();
+                if (scheme == null
+                        || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+                    return false;
+                }
+                if (isSameOrigin(link)) return false; // 同站留在 WebView 里
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, link));
+                } catch (Exception e) {
+                    toast("打不开这个链接：没有能处理它的浏览器");
+                }
+                return true;
             }
 
             @Override
@@ -175,7 +238,39 @@ public class PanelActivity extends Activity {
                 hideCustomView();
             }
         });
-        webView.loadUrl(url);
+        // A7-P2-11：深浅切换重建时恢复 WebView 状态（滚动位置、表单、SPA 内路由），
+        // 而不是无条件 loadUrl 重载。restoreState 失败时才回退到 loadUrl。
+        if (savedInstanceState != null) {
+            // restoreState 返回恢复出的 WebBackForwardList，失败时为 null。
+            if (webView.restoreState(savedInstanceState) == null) webView.loadUrl(url);
+        } else {
+            webView.loadUrl(url);
+        }
+    }
+
+    /** A7-P2-11：重建前保存 WebView 状态（onCreate 里 restoreState 配对使用）。 */
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (webView != null) webView.saveState(outState);
+    }
+
+    /** 同站判定（A7-P2-16）：scheme + host（大小写不敏感）+ 有效端口都相同
+     *  才算面板 origin；-1 的端口按 scheme 默认端口（http 80 / https 443）折算。
+     *  链接没有 host（如相对链接，正常情况下 getUrl 已是绝对地址）按同站处理。 */
+    private boolean isSameOrigin(Uri link) {
+        if (panelUrl == null || panelUrl.isEmpty()) return false;
+        Uri panel = Uri.parse(panelUrl);
+        if (panel.getScheme() == null || panel.getHost() == null || link.getHost() == null) return true;
+        if (!panel.getScheme().equalsIgnoreCase(link.getScheme())) return false;
+        if (!panel.getHost().equalsIgnoreCase(link.getHost())) return false;
+        return effectivePort(panel) == effectivePort(link);
+    }
+
+    private static int effectivePort(Uri u) {
+        int p = u.getPort();
+        if (p != -1) return p;
+        return "https".equalsIgnoreCase(u.getScheme()) ? 443 : 80;
     }
 
     /** 1.0.98：状态栏跟随系统深浅。浅色模式：底色 #F5F5F7（sing-box

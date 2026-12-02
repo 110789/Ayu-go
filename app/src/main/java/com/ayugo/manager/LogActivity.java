@@ -1,8 +1,10 @@
 package com.ayugo.manager;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.os.Bundle;
 import android.widget.TextView;
+import android.widget.Toast;
 
 /** 日志查看：root 读日志文件后 300 行显示出来。 */
 public class LogActivity extends Activity {
@@ -26,6 +28,7 @@ public class LogActivity extends Activity {
         logBody = findViewById(R.id.log_body);
 
         findViewById(R.id.btn_refresh_log).setOnClickListener(v -> load());
+        findViewById(R.id.btn_clear_log).setOnClickListener(v -> confirmClear());
         findViewById(R.id.btn_close_log).setOnClickListener(v -> finish());
         load();
     }
@@ -36,6 +39,44 @@ public class LogActivity extends Activity {
         new Thread(() -> {
             final String text = DaemonManager.tailLog(path, 300);
             UiHelper.runOnUiSafe(this, () -> { if (seq == loadSeq) logBody.setText(text); });
+        }).start();
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    /** 1.0.120：清空日志先确认——清空不可恢复。确认后 root 下 truncate -s 0；
+     * 守护进程 openLogFile 是 O_APPEND 写，服务跑着时截断也安全，新写的内容
+     * 落在截断后的新尾巴上。 */
+    private void confirmClear() {
+        AlertDialog dlg = new AlertDialog.Builder(LogActivity.this)
+                .setMessage("确定要清空这份日志吗？清空后以前的内容就看不到了。")
+                .setPositiveButton("清空", (d, w) -> doClear())
+                .setNegativeButton("取消", null)
+                .create();
+        UiHelper.blurBehind(LogActivity.this, dlg);
+        if (dlg.getWindow() != null) dlg.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
+        dlg.show();
+    }
+
+    private void doClear() {
+        if (path == null || path.isEmpty()) {
+            toast("没有可清空的日志");
+            return;
+        }
+        final String p = path;
+        new Thread(() -> {
+            // truncate 没输出：成功返回 ""，失败（文件不存在、无 root 等）返回 null。
+            String out = DaemonManager.runSu("truncate -s 0 " + DaemonManager.shellQuote(p), 10);
+            UiHelper.runOnUiSafe(this, () -> {
+                if (out == null) {
+                    toast("没有可清空的日志");
+                } else {
+                    toast("已清空");
+                    load();
+                }
+            });
         }).start();
     }
 }

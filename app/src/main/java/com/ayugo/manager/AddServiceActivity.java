@@ -16,9 +16,11 @@ import org.json.JSONObject;
 /** 添加服务：名称/标识/程序路径/参数/目录/类型/自启/守护/日志 → svc.add。 */
 public class AddServiceActivity extends Activity {
 
-    private EditText etName, etId, etExe, etArgs, etDir, etStartCmd, etStopCmd, etPanelUrl;
+    private EditText etName, etId, etExe, etArgs, etDir, etLogDir, etStartCmd, etStopCmd, etPanelUrl;
     private Spinner spKind;
     private CheckBox cbAuto, cbRestart, cbLog;
+    private Button btnSave;
+    private boolean saving = false; // A8-P2-9：连点“保存服务”会发两次 svc.add
     private boolean editMode;
     private boolean wasRunning;
     // 编辑时原样带回的字段（表单里没有，svc.add 是同名覆盖，不发就被清空）
@@ -53,6 +55,7 @@ public class AddServiceActivity extends Activity {
         etStopCmd = findViewById(R.id.et_stop_cmd);
         etPanelUrl = findViewById(R.id.et_panel_url);
         etDir = findViewById(R.id.et_dir);
+        etLogDir = findViewById(R.id.et_log_dir); // 1.0.118：日志目录（可空）
         spKind = findViewById(R.id.sp_kind);
         cbAuto = findViewById(R.id.cb_auto);
         cbRestart = findViewById(R.id.cb_restart);
@@ -84,6 +87,7 @@ public class AddServiceActivity extends Activity {
             match = getIntent().getStringExtra("match");
             if (match == null) match = "";
             etDir.setText(getIntent().getStringExtra("dir"));
+            etLogDir.setText(getIntent().getStringExtra("log_dir")); // 1.0.118：日志目录回填
             String k = getIntent().getStringExtra("kind");
             spKind.setSelection("script".equals(k) ? 1 : ("app".equals(k) ? 2 : 0));
             cbAuto.setChecked(getIntent().getBooleanExtra("auto", false));
@@ -118,7 +122,8 @@ public class AddServiceActivity extends Activity {
             }
         });
 
-        findViewById(R.id.btn_save).setOnClickListener(v -> save());
+        btnSave = findViewById(R.id.btn_save);
+        btnSave.setOnClickListener(v -> save());
         findViewById(R.id.btn_back).setOnClickListener(v -> finish());
     }
 
@@ -164,6 +169,8 @@ public class AddServiceActivity extends Activity {
                 svc.put("match", match);
             }
             svc.put("dir", etDir.getText().toString().trim());
+            // 1.0.118：日志目录（只填目录）；空就存 ""，守护进程收到空串会清空。
+            svc.put("log_dir", etLogDir.getText().toString().trim());
             svc.put("auto", cbAuto.isChecked());
             svc.put("restart", cbRestart.isChecked());
             svc.put("log", cbLog.isChecked());
@@ -174,6 +181,11 @@ public class AddServiceActivity extends Activity {
                 selectedIcon = "";
             }
             svc.put("icon", selectedIcon); // 1.0.74：图标名（""=自动，"none"=无图标）
+            // A8-P2-9：校验都过了才上锁——校验失败直接 return 时不能锁，
+            // 否则按钮永远点不了。锁在每次完成路径里由 resetSave() 解开。
+            if (saving) return;
+            saving = true;
+            if (btnSave != null) btnSave.setEnabled(false);
             final String fid = id;
             new Thread(() -> {
                 try {
@@ -186,7 +198,10 @@ public class AddServiceActivity extends Activity {
                             for (int i = 0; i < svcs.length(); i++) {
                                 org.json.JSONObject s = svcs.optJSONObject(i);
                                 if (s != null && fid.equals(s.optString("id", ""))) {
-                                    UiHelper.runOnUiSafe(this, () -> toast("标识「" + fid + "」已存在，换个标识再添加"));
+                                    UiHelper.runOnUiSafe(this, () -> {
+                                        resetSave();
+                                        toast("标识「" + fid + "」已存在，换个标识再添加");
+                                    });
                                     return;
                                 }
                             }
@@ -194,24 +209,41 @@ public class AddServiceActivity extends Activity {
                     }
                     String msg = c.cmdData("svc.add", svc);
                     UiHelper.runOnUiSafe(this, () -> {
+                        resetSave();
                         if (editMode && wasRunning) {
                             // 正在跑的服务改了配置，老进程不会自己换新配置，问一句要不要立即重启
                             AlertDialog dlg = new AlertDialog.Builder(AddServiceActivity.this)
                                     .setMessage("已保存，重启服务后生效。现在重启吗？")
                                     .setPositiveButton("立即重启", (d, w) -> {
+                                        // 1.0.120：点下去立刻给反馈并回主页——重启本身要几秒
+                                        //（停：等进程退出；起：等就绪），以前是等它全跑完才
+                                        // toast + finish，中间页面一动不动看着像卡死。
+                                        // 重启在后台线程照常跑，成功不用再提示（人已在主页
+                                        // 列表上，看得到服务的新状态）。
+                                        // A8-P1-2：主页 onResume 靠 restart_pending 知道
+                                        // 要补刷一次重启后的状态；用完即清。
+                                        getSharedPreferences("ayu_native", MODE_PRIVATE).edit()
+                                                .putBoolean("restart_pending", true).apply();
+                                        // A8-P2-11：工作线程别攥着已 finish 的 Activity
+                                        //（连同它的视图层级一起被留到重启返回，最长
+                                        // 60 秒）；clientFromPrefs 只读 prefs/assets，
+                                        // 用 application context 就够了。
+                                        final android.content.Context appCtx = getApplicationContext();
+                                        toast("正在重启…");
+                                        finish();
                                         new Thread(() -> {
                                             try {
-                                                DaemonClient c2 = UiHelper.clientFromPrefs(AddServiceActivity.this);
-                                                c2.cmd("restart", fid);
-                                                UiHelper.runOnUiSafe(this, () -> {
-                                                    toast("正在重启");
-                                                    finish();
-                                                });
+                                                DaemonClient c2 = UiHelper.clientFromPrefs(appCtx);
+                                                // A8-P1-3：restart 走 60 秒专用超时。
+                                                c2.cmdTimeout("restart", DaemonClient.RESTART_TIMEOUT_SEC, fid);
                                             } catch (Exception e) {
-                                                UiHelper.runOnUiSafe(this, () -> {
-                                                    toast("重启失败：" + e.getMessage());
-                                                    finish();
-                                                });
+                                                // 页面已 finish，runOnUiSafe 会直接丢掉回调：
+                                                // 失败提示改走 application context + 主线程
+                                                // Handler，保证一定能显示出来。
+                                                final String failMsg = "重启失败：" + e.getMessage();
+                                                new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                                                        android.widget.Toast.makeText(getApplicationContext(), failMsg,
+                                                                android.widget.Toast.LENGTH_SHORT).show());
                                             }
                                         }).start();
                                     })
@@ -228,12 +260,21 @@ public class AddServiceActivity extends Activity {
                         }
                     });
                 } catch (Exception e) {
-                    UiHelper.runOnUiSafe(this, () -> toast((editMode ? "保存失败：" : "添加失败：") + e.getMessage()));
+                    UiHelper.runOnUiSafe(this, () -> {
+                        resetSave();
+                        toast((editMode ? "保存失败：" : "添加失败：") + e.getMessage());
+                    });
                 }
             }).start();
         } catch (Exception e) {
             toast("参数错误：" + e.getMessage());
         }
+    }
+
+    /** A8-P2-9：保存流程结束（成功/重名/失败）时解开保存锁、恢复按钮。 */
+    private void resetSave() {
+        saving = false;
+        if (btnSave != null) btnSave.setEnabled(true);
     }
 
     /** 图标选择器（1.0.74 起）：按 SvcIcon.NAMES 的顺序横排一排 48dp 的按钮；

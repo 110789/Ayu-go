@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"ayu/internal/store"
@@ -74,6 +75,18 @@ var notifyTokenMu sync.Mutex
 func loadOrCreateNotifyTokenAt(path string) (string, error) {
 	notifyTokenMu.Lock()
 	defer notifyTokenMu.Unlock()
+	// 跨进程互斥（A7-P2-4）：notifyTokenMu 只防进程内并发，两个
+	// 共用同一份二进制的守护进程同时首次生成仍可能各写一个
+	// token、后写者获胜。锁文件与 token 同目录，flock 在文件描述符
+	// 关闭时自动释放；锁建不出来也不堵通知，退回进程内锁（旧行为）。
+	lockf, lerr := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if lerr == nil {
+		_ = syscall.Flock(int(lockf.Fd()), syscall.LOCK_EX)
+		defer func() {
+			_ = syscall.Flock(int(lockf.Fd()), syscall.LOCK_UN)
+			_ = lockf.Close()
+		}()
+	}
 	if raw, err := os.ReadFile(path); err == nil {
 		if tok := strings.TrimSpace(string(raw)); validNotifyToken(tok) {
 			// 已存在且合法的 token 也要验权限：0600 只在创建时由
@@ -90,7 +103,14 @@ func loadOrCreateNotifyTokenAt(path string) (string, error) {
 			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		// token 路径是目录、或读报非 NotExist 错误时不再直接返回：
+		// 删掉挡路的旧文件再重建，别让一条通知永久发不出去
+		// （A7-P2-4）。删不掉（如非空目录）时下面的写盘仍会失败、
+		// 照常返回错误。
+		fmt.Fprintf(os.Stderr, "通知 token 读取失败（%v），尝试删除后重建: %s\n", err, path)
+		if rerr := os.Remove(path); rerr != nil {
+			fmt.Fprintf(os.Stderr, "通知 token 旧文件删除失败: %v\n", rerr)
+		}
 	}
 	var rnd [16]byte
 	if _, err := rand.Read(rnd[:]); err != nil {

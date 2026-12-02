@@ -22,6 +22,11 @@ import org.json.JSONObject;
  */
 public class DaemonClient {
 
+    /** A8-P1-3：restart 的专用超时（秒）。同步 restart 最坏 17 秒以上
+     *（stop 5 秒 + SIGKILL 等 2 秒 + waitReady 10 秒），15 秒默认超时
+     * 几乎必报假的“重启失败”；StopTimeoutSec 拉大后更长，60 秒留足余量。 */
+    public static final int RESTART_TIMEOUT_SEC = 60;
+
     private final String bin;  // 内嵌二进制绝对路径
     private final String root; // 配置与日志共同目录
 
@@ -39,8 +44,11 @@ public class DaemonClient {
         if (out == null) throw new Exception("su 执行失败（root 权限被拒或 su 没响应）");
         // 1.0.70：别按行切、只认首个以 { 开头的行——桥若输出多行美化 JSON 或 su 在前
         // 打印了警告行，整段拼起来、取第一个 { 到最后一个 } 再解析（B11）。
+        // A7-P2-14：不再用 lastIndexOf('}')——su 在 JSON 之后再打一行含 } 的
+        // 警告/横幅时会越过 JSON 末尾。改为括号配对：找第一个 { 的匹配闭括号
+        //（字符串里的 { } 不计数，\" 转义也处理），只切出那一段 JSON。
         int start = out.indexOf('{');
-        int end = out.lastIndexOf('}');
+        int end = findMatchingBrace(out, start);
         if (start >= 0 && end > start) {
             try {
                 return new JSONObject(out.substring(start, end + 1));
@@ -50,6 +58,34 @@ public class DaemonClient {
             }
         }
         throw new Exception("桥没有返回 JSON（输出：" + truncate(out.trim()) + "）");
+    }
+
+    /** 返回从 start（须为 '{'）开始的 JSON 对象的匹配闭括号下标；找不到返回 -1。 */
+    private static int findMatchingBrace(String s, int start) {
+        if (s == null || start < 0 || start >= s.length() || s.charAt(start) != '{') return -1;
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = start; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    inString = false;
+                }
+            } else if (c == '"') {
+                inString = true;
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return -1;
     }
 
     /** toast 里只放前 200 字，避免整段输出塞进去。 */
@@ -85,6 +121,20 @@ public class DaemonClient {
         JSONArray a = new JSONArray();
         for (String s : args) a.put(s);
         JSONObject resp = request(cmd, a, data);
+        if (!resp.optBoolean("ok", false)) {
+            throw new Exception(resp.optString("msg", "操作失败"));
+        }
+        return resp.optString("msg", "");
+    }
+
+    /** A8-P1-3：带超时的通用命令。restart 同步最坏要 17 秒以上
+     *（stop 5 秒 + SIGKILL 等 2 秒 + waitReady 10 秒；StopTimeoutSec
+     * 拉大后更长），15 秒默认超时几乎必报“重启失败”。restart 走
+     * 60 秒；其他命令仍走默认 15 秒，别全局抬高。 */
+    public String cmdTimeout(String cmd, int timeoutSec, String... args) throws Exception {
+        JSONArray a = new JSONArray();
+        for (String s : args) a.put(s);
+        JSONObject resp = request(cmd, a, null, timeoutSec);
         if (!resp.optBoolean("ok", false)) {
             throw new Exception(resp.optString("msg", "操作失败"));
         }

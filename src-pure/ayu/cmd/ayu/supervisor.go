@@ -74,6 +74,19 @@ func (d *Daemon) svcByID(id string) (Service, bool) {
 	return Service{}, false
 }
 
+// svcLog 只在服务勾选“保存运行日志”时往 daemon.log 写该服务的
+// 生命周期行（1.0.117）：没勾选就不写。配置类诊断（Match 多命中等）
+// 与守护进程全局行不走这里，照旧写。例外：重启失败与重启 panic
+// 是监督器/守护进程的诊断、不是服务输出（A8-P2-4），改回直接写
+// d.lg.Printf——否则 Log=false 的服务反复重启失败时，daemon.log
+// 与 report 里都查不到原因。开机流程带服务名的行同理走 bootLogSvc。
+func (d *Daemon) svcLog(s Service, format string, a ...any) {
+	if !s.Log {
+		return
+	}
+	d.lg.Printf(format, a...)
+}
+
 // resolveID is kept as the single place service identifiers pass through;
 // the pure edition has no magic aliases such as the old "core".
 func (d *Daemon) resolveID(id string) string { return id }
@@ -245,7 +258,7 @@ func (d *Daemon) buildCmd(s Service) (*exec.Cmd, *os.File, error) {
 		if _, err := os.Stat(script); err != nil {
 			return nil, nil, fmt.Errorf("找不到脚本 %s", script)
 		}
-		interp, flags, err := scriptInterpreter(script, s.Dir)
+		interp, flags, err := scriptInterpreter(script, s.Dir, d.lg.Printf)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -272,7 +285,9 @@ func (d *Daemon) buildCmd(s Service) (*exec.Cmd, *os.File, error) {
 			cmd = exec.Command(taskShell(), append([]string{s.Exe}, s.Args...)...)
 		}
 	}
-	if s.Log || s.Kind != "program" {
+	// 1.0.117：服务日志文件只在勾选“保存运行日志”时才开——
+	// 没勾选就不建文件、子进程输出直接丢弃（任何 kind 都一样）。
+	if s.Log {
 		logPath := serviceLogPath(d.paths, d.snapshot(), s)
 		f, err := openLogFile(logPath)
 		if err != nil {
@@ -283,11 +298,13 @@ func (d *Daemon) buildCmd(s Service) (*exec.Cmd, *os.File, error) {
 		cmd.Stdout, cmd.Stderr = f, f
 	}
 	cmd.Dir = s.Dir
-	if cmd.Dir == "" && s.StartCmd != "" {
+	if cmd.Dir == "" && (s.StartCmd != "" || s.Kind == "script" || s.Kind == "app") {
 		// StartCmd 服务不走程序路径：Dir 为空时默认取配置根目录
 		//（用户选定的配置与日志共同目录），而不是 exe 所在目录
 		//（StartCmd 服务的 exe 可能为空或只是个摆设）；停止命令
-		// 也用同一默认（见 runStopCmd）。
+		// 也用同一默认（见 runStopCmd）。script/app 服务同款
+		// （A7-P2-9）：Dir 为空时子进程不再继承守护进程未定义的
+		// cwd，与 StartCmd 分支一致。
 		cmd.Dir = d.paths.Root
 	} else if cmd.Dir == "" && s.Kind == "program" {
 		cmd.Dir = filepath.Dir(s.Exe)
@@ -582,7 +599,7 @@ func (d *Daemon) stopSvc(id string) (string, error) {
 	// 整个进程组，同组内等待期间新起的进程也会被带走；只有认领来的
 	// 进程（无直系子进程）才按单个 PID 杀，SIGKILL 也只补最初这批。
 	targets := pids
-	d.lg.Printf("停止 %s：待杀 PID %v", s.Name, targets)
+	d.svcLog(s, "停止 %s：待杀 PID %v", s.Name, targets)
 	d.opMu.Lock()
 	d.killSvc(id, targets, s.stopSig())
 	d.opMu.Unlock()
@@ -664,13 +681,13 @@ func (d *Daemon) runStopCmd(s Service) {
 		if ctx.Err() == context.DeadlineExceeded && cmd.Process != nil {
 			killGroup(cmd.Process.Pid, syscall.SIGKILL)
 		}
-		d.lg.Printf("停止命令退出异常 %s: %v", s.Name, err)
+		d.svcLog(s, "停止命令退出异常 %s: %v", s.Name, err)
 		if trimmed := strings.TrimSpace(out.String()); trimmed != "" {
 			lines := strings.Split(trimmed, "\n")
 			if len(lines) > 5 {
 				lines = lines[:5]
 			}
-			d.lg.Printf("停止命令输出 %s:\n%s", s.Name, strings.Join(lines, "\n"))
+			d.svcLog(s, "停止命令输出 %s:\n%s", s.Name, strings.Join(lines, "\n"))
 		}
 	}
 }
@@ -846,7 +863,7 @@ func (d *Daemon) tryRestart(s Service) {
 		ri.Pending = false
 		d.mu.Unlock()
 		d.recordGaveUp(s)
-		d.lg.Printf("%s 已达连续重启上限 %d，等待手动处理", s.Name, s.maxRestarts())
+		d.svcLog(s, "%s 已达连续重启上限 %d，等待手动处理", s.Name, s.maxRestarts())
 		return
 	}
 	ri.Pending = false
@@ -864,7 +881,7 @@ func (d *Daemon) tryRestart(s Service) {
 	ri.LastLaunch = time.Now()
 	ri.Starting = true
 	d.mu.Unlock()
-	d.lg.Printf("%s 意外退出，第 %d 次尝试重启（%s 后）", s.Name, n, delay)
+	d.svcLog(s, "%s 意外退出，第 %d 次尝试重启（%s 后）", s.Name, n, delay)
 	// 每轮崩溃只发一次通知（n==1）：后续重试不再重复发，拉起来或
 	// 放弃时用同一个 tag 更新这条通知，不会刷屏。
 	if n == 1 {
@@ -884,6 +901,7 @@ func (d *Daemon) tryRestart(s Service) {
 		defer d.opsWG.Done()
 		defer func() {
 			// 重启 goroutine 的 panic 只记日志：不能把整个守护进程拖垮。
+			// A8-P2-4：这行是守护进程诊断，不走 svcLog 门控。
 			if r := recover(); r != nil {
 				d.lg.Printf("%s 重启时 panic（已恢复）: %v", s.Name, r)
 				d.mu.Lock()
@@ -955,6 +973,7 @@ func (d *Daemon) tryRestart(s Service) {
 			return
 		}
 		if msg, err := d.startSvc(s.ID, false); err != nil {
+			// A8-P2-4：重启失败是守护进程诊断，不走 svcLog 门控。
 			d.lg.Printf("%s 重启失败: %v", s.Name, err)
 			// 疑似守护化（直系子进程退了、同组还有活进程）：再拉只会
 			// 多留副本，直接放弃，不进下一轮退避。
@@ -969,7 +988,7 @@ func (d *Daemon) tryRestart(s Service) {
 				d.recordGaveUp(s)
 			}
 		} else {
-			d.lg.Printf("%s 重启成功: %s", s.Name, msg)
+			d.svcLog(s, "%s 重启成功: %s", s.Name, msg)
 			d.clearGaveUp(s.ID)
 			// 用同一个 tag 更新那条“服务异常”通知，变成“已恢复”。
 			d.notifySvcRecovered(s)
@@ -1044,6 +1063,23 @@ func (d *Daemon) stopAll() string {
 func (d *Daemon) bootLog(format string, a ...any) {
 	line := fmt.Sprintf(format, a...)
 	d.lg.Print(line)
+	d.writeBootLog(line)
+}
+
+// bootLogSvc：开机流程里带服务名的行（A8-P2-5）。boot.log 照写；
+// 往 daemon.log 的镜像按该服务的 Log 开关走，与 svcLog 同规则——
+// 没勾选“保存运行日志”的服务，开机启动失败也不往 daemon.log 写。
+// 服务查不到时照常镜像（无法判断开关）。
+func (d *Daemon) bootLogSvc(id string, format string, a ...any) {
+	line := fmt.Sprintf(format, a...)
+	d.writeBootLog(line)
+	if s, found := d.svcByID(id); found && !s.Log {
+		return
+	}
+	d.lg.Print(line)
+}
+
+func (d *Daemon) writeBootLog(line string) {
 	path := filepath.Join(managerLogDir(d.paths, d.snapshot()), "boot.log")
 	_ = os.MkdirAll(filepath.Dir(path), 0o755)
 	trimLog(path)
@@ -1079,7 +1115,7 @@ func (d *Daemon) bootSequence() {
 		}
 		if delay > 0 {
 			if sv, found := d.svcByID(id); found {
-				d.bootLog("%s 按设置先等待 %d 秒再启动", sv.Name, delay)
+				d.bootLogSvc(sv.ID, "%s 按设置先等待 %d 秒再启动", sv.Name, delay)
 			}
 			go func() {
 				select {
@@ -1128,7 +1164,10 @@ func (d *Daemon) goBootStartWithRetry(id string) {
 	// 退出已开始时不拉自启 goroutine（reload 的 addedAuto 路径也会
 	// 走到这里）：守护进程正在退出，不再启动新服务。
 	if !d.opsAdd() {
-		d.lg.Printf("守护进程正在退出，跳过自启 %s", id)
+		// 1.0.117：这行也是该服务的生命周期日志，没勾选就不写。
+		if s, found := d.svcByID(id); found {
+			d.svcLog(s, "守护进程正在退出，跳过自启 %s", id)
+		}
 		return
 	}
 	go func() {
@@ -1149,11 +1188,11 @@ func (d *Daemon) bootStartWithRetry(id string) {
 	d.markDesired(id, true)
 	msg, err := d.bootStartOnce(id)
 	if err == nil {
-		d.bootLog("%s", msg)
+		d.bootLogSvc(id, "%s", msg)
 		d.markBootDone(id)
 		return
 	}
-	d.bootLog("%s 第 1 次启动失败: %v", id, err)
+	d.bootLogSvc(id, "%s 第 1 次启动失败: %v", id, err)
 	// 退出已开始时不再排第 2、3 次重试：开机序列已标记该服务处理过，
 	// 免得 waitInFlightOps 永远等不到收敛。
 	if !d.opsAdd() {
@@ -1204,9 +1243,9 @@ func (d *Daemon) bootRetryInBackground(id string) {
 		}
 		msg, err := d.bootStartOnce(id)
 		if err == nil {
-			d.bootLog("%s", msg)
+			d.bootLogSvc(id, "%s", msg)
 			return
 		}
-		d.bootLog("%s 第 %d 次启动失败: %v", id, i, err)
+		d.bootLogSvc(id, "%s 第 %d 次启动失败: %v", id, i, err)
 	}
 }

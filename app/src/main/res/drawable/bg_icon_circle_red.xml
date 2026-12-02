@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 服务总数小卡片的图标圆底（1.0.72 起）：淡蓝圆 -->
+<!-- 未运行小卡片的图标圆底（1.0.113 起）：淡红圆 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="oval">
-    <solid android:color="@color/icon_circle_blue_bg" />
+    <solid android:color="@color/icon_circle_red_bg" />
 </shape>

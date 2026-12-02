@@ -179,6 +179,9 @@ type Report struct {
 	DaemonMemKB int64 `json:"daemon_mem_kb,omitempty"`
 	// Alerts 是 GaveUp 持久告警（state 文件里留着的那批），置顶给 App 看。
 	Alerts []string `json:"alerts,omitempty"`
+	// AlarmDead 表示唤醒闹钟已死（loop 连续 5 次失败退出，或创建/重建
+	// 失败）：息屏任务到点不再唤醒，主循环会定期重试重建（A7-P2-29）。
+	AlarmDead bool `json:"alarm_dead,omitempty"`
 }
 
 func (r Report) service(id string) (SvcStatus, bool) {

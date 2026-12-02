@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -95,6 +96,20 @@ func writeCustomStorageMarker(p Paths, dir string) error {
 		return err
 	}
 	return store.WriteJSON(path, customStorageMarker{Root: canonicalRoot(p.Root), StorageDir: dir})
+}
+
+// writeCustomStorageMarkerTmp 预写自定义目录标记的临时文件（A7-P2-5）：
+// 与 writeCustomStorageMarker 同内容，调用方在提交段内只做改名。
+func writeCustomStorageMarkerTmp(p Paths, dir string) (string, error) {
+	path, err := currentCustomStorageMarkerFile(p)
+	if err != nil {
+		return "", err
+	}
+	data, err := json.MarshalIndent(customStorageMarker{Root: canonicalRoot(p.Root), StorageDir: dir}, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return store.WriteTempFile(filepath.Dir(path), data)
 }
 
 // removeCustomStorageMarker 删标记：迁回默认布局时调——配置又
@@ -196,6 +211,23 @@ func writeStorageLocatorBackup(p Paths, loc storageLocator) error {
 		return err
 	}
 	return store.WriteJSON(path, storageLocatorBackup{StorageDir: loc.StorageDir, Layout: loc.Layout, Root: canonicalRoot(p.Root)})
+}
+
+// writeStorageLocatorBackupTmp 预写定位备份的临时文件（A7-P2-5）：
+// 内容与 writeStorageLocatorBackup 相同，返回临时文件路径；调用方
+// 在提交段内只做改名，不再调 WriteJSON（建临时文件 + fsync + 改名
+// + 目录 fsync）冻住全部 IPC。临时文件与备份同目录，改名一定是
+// 同文件系统原子操作。
+func writeStorageLocatorBackupTmp(p Paths, loc storageLocator) (string, error) {
+	path, err := currentStorageBackupFile(p)
+	if err != nil {
+		return "", err
+	}
+	data, err := json.MarshalIndent(storageLocatorBackup{StorageDir: loc.StorageDir, Layout: loc.Layout, Root: canonicalRoot(p.Root)}, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return store.WriteTempFile(filepath.Dir(path), data)
 }
 
 // removeStorageLocatorBackup 删掉二进制旁的定位备份：迁回默认布局
@@ -316,7 +348,7 @@ func rememberDirectory(p Paths) error {
 	return os.Chmod(path, 0o600)
 }
 
-func parseDaemonRoot(args []string) string {
+func parseDaemonRoot(pid int, args []string) string {
 	var root string
 	for i := 1; i < len(args); i++ {
 		switch {
@@ -329,12 +361,36 @@ func parseDaemonRoot(args []string) string {
 		case strings.HasPrefix(args[i], "--dir="):
 			root = strings.TrimPrefix(args[i], "--dir=")
 		case args[i] == "daemon":
-			if !filepath.IsAbs(root) {
-				return ""
+			if filepath.IsAbs(root) {
+				return canonicalRoot(root)
 			}
-			return canonicalRoot(root)
+			// 无 --dir：经 AYU_ROOT 环境变量启动的守护进程
+			// （model.go loadPaths 支持它），读该进程的 environ
+			// 补认（A7-P2-7）。pid<=0 时不读 environ。
+			if pid > 0 {
+				if envRoot := daemonRootFromEnviron(pid); filepath.IsAbs(envRoot) {
+					return canonicalRoot(envRoot)
+				}
+			}
+			return ""
 		default:
 			return ""
+		}
+	}
+	return ""
+}
+
+// daemonRootFromEnviron 从 /proc/<pid>/environ 读 AYU_ROOT：守护进程
+// 也可经环境变量定 Root，无 --dir 时的发现兜底。读不到、或不是
+// 绝对路径返回 ""。
+func daemonRootFromEnviron(pid int) string {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
+	if err != nil {
+		return ""
+	}
+	for _, kv := range strings.Split(string(raw), "\x00") {
+		if v, ok := strings.CutPrefix(kv, "AYU_ROOT="); ok {
+			return v
 		}
 	}
 	return ""
@@ -363,7 +419,7 @@ func ownDaemonProcesses(exe string) []daemonProcess {
 		if err != nil {
 			continue
 		}
-		root := parseDaemonRoot(strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00"))
+		root := parseDaemonRoot(pid, strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00"))
 		if root == "" {
 			continue
 		}

@@ -25,7 +25,7 @@ func TestTaskPythonFoundFromUserScriptInstallationWithNoTermuxPath(t *testing.T)
 	runtime := filepath.Join(files, "usr", "bin", "python3")
 	writeFile(t, script, "#!/usr/bin/env python3\nprint('test')\n")
 	fakeRuntime(t, runtime)
-	cmd, err := taskCommand(script, filepath.Dir(script))
+	cmd, err := taskCommand(script, filepath.Dir(script), nil)
 	if err != nil || cmd != shellQuote(runtime)+" "+shellQuote(script) {
 		t.Fatal(cmd, err)
 	}
@@ -49,13 +49,13 @@ func TestTaskRuntimeRespectsQuotedPathArgumentsAndPipelines(t *testing.T) {
 	writeFile(t, script, "#!/usr/bin/env python3\n")
 	fakeRuntime(t, runtime)
 	input := shellQuote(script) + ` --name "hello world" | /bin/cat > '/tmp/test out'`
-	got, err := taskCommand(input, filepath.Dir(script))
+	got, err := taskCommand(input, filepath.Dir(script), nil)
 	expected := shellQuote(runtime) + " " + input
 	if err != nil || got != expected {
 		t.Fatal(got, expected, err)
 	}
 	for _, raw := range []string{`echo hello | cat`, `python3 "/any/script.py"`, `FOO=bar /a/b.py`, `"$HOME/checkin.py"`} {
-		if got, err := taskCommand(raw, base); err != nil || got != raw {
+		if got, err := taskCommand(raw, base, nil); err != nil || got != raw {
 			t.Fatal(raw, got, err)
 		}
 	}
@@ -69,7 +69,7 @@ func TestTaskRuntimeUsesPrefixAndShebangFlags(t *testing.T) {
 	fakeRuntime(t, runtime)
 	script := filepath.Join(t.TempDir(), "checkin.py")
 	writeFile(t, script, "#!/usr/bin/env -S python3 -u\n")
-	cmd, err := taskCommand(script, filepath.Dir(script))
+	cmd, err := taskCommand(script, filepath.Dir(script), nil)
 	if err != nil || !strings.HasPrefix(cmd, shellQuote(runtime)+" '-u' ") {
 		t.Fatal(cmd, err)
 	}
@@ -90,7 +90,7 @@ func TestTaskRuntimeMissingGivesActionableErrorNotDirectExecute(t *testing.T) {
 	t.Setenv("VIRTUAL_ENV", "")
 	script := filepath.Join(t.TempDir(), "checkin.py")
 	writeFile(t, script, "#!/usr/bin/env python3\n")
-	if cmd, err := taskCommand(script, filepath.Dir(script)); err == nil || cmd != "" || !strings.Contains(err.Error(), "解释器未找到") {
+	if cmd, err := taskCommand(script, filepath.Dir(script), nil); err == nil || cmd != "" || !strings.Contains(err.Error(), "解释器未找到") {
 		t.Fatal(cmd, err)
 	}
 }
@@ -103,7 +103,7 @@ func TestTaskRuntimeExplicitAbsoluteShebangAndRelativeScript(t *testing.T) {
 	fakeRuntime(t, runtime)
 	script := filepath.Join(base, "checkin.py")
 	writeFile(t, script, "#!"+runtime+" -u\n")
-	cmd, err := taskCommand("checkin.py --yes", base)
+	cmd, err := taskCommand("checkin.py --yes", base, nil)
 	if err != nil || cmd != shellQuote(runtime)+" '-u' "+shellQuote(script)+" --yes" {
 		t.Fatal(cmd, err)
 	}

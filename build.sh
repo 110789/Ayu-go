@@ -17,8 +17,25 @@ if ! command -v javac >/dev/null 2>&1; then
 fi
 
 [ -x "$BT/aapt2" ] || { echo "缺 aapt2：$BT"; exit 1; }
+[ -x "$BT/d8" ] || { echo "缺 d8：$BT"; exit 1; }
+[ -x "$BT/zipalign" ] || { echo "缺 zipalign：$BT"; exit 1; }
+[ -x "$BT/apksigner" ] || { echo "缺 apksigner：$BT"; exit 1; }
+command -v keytool >/dev/null 2>&1 || { echo "缺 keytool（PATH 里没有）"; exit 1; }
+command -v zip >/dev/null 2>&1 || { echo "缺 zip（PATH 里没有）"; exit 1; }
+command -v unzip >/dev/null 2>&1 || { echo "缺 unzip（PATH 里没有）"; exit 1; }
 [ -f "$ANDROID_JAR" ] || { echo "缺 android.jar：$ANDROID_JAR"; exit 1; }
 [ -f "$APP_DIR/src/main/assets/Ayu-go" ] || { echo "缺内嵌二进制：$APP_DIR/src/main/assets/Ayu-go"; exit 1; }
+# 版本一致性（audit #7 A7-P2-20）：清单 / Java / Go / Makefile 四处版本必须一致，
+# 不一致直接退出，别把版本错位的包打出来。Makefile 在 src-pure/ayu/Makefile。
+ROOT_DIR="$(dirname "$APP_DIR")"
+MANIFEST_VER="$(grep -o 'android:versionName="[^"]*"' "$APP_DIR/src/main/AndroidManifest.xml" | cut -d'"' -f2)"
+MANIFEST_VC="$(grep -o 'android:versionCode="[^"]*"' "$APP_DIR/src/main/AndroidManifest.xml" | cut -d'"' -f2)"
+JAVA_VER="$(grep -o 'VERSION = "[^"]*"' "$APP_DIR/src/main/java/com/ayugo/manager/DaemonManager.java" | head -1 | cut -d'"' -f2)"
+GO_VER="$(grep -o 'var version = "[^"]*"' "$ROOT_DIR/src-pure/ayu/cmd/ayu/main.go" | cut -d'"' -f2)"
+MAKE_VER="$(grep -o '^VERSION ?= [^ ]*' "$ROOT_DIR/src-pure/ayu/Makefile" | awk '{print $3}')"
+[ "$MANIFEST_VER" = "1.0.121" ] && [ "$MANIFEST_VC" = "122" ] \
+    && [ "$JAVA_VER" = "2.1.29" ] && [ "$GO_VER" = "2.1.29" ] && [ "$MAKE_VER" = "2.1.29" ] \
+    || { echo "版本不一致：manifest=$MANIFEST_VER/$MANIFEST_VC Java=$JAVA_VER Go=$GO_VER Makefile=$MAKE_VER"; exit 1; }
 # 铁律：改 Go 源码后必须先手动重编再 cp 到 assets。打包前校验 asset 与新编
 # 二进制一致，不一致（或新编文件缺失）直接退出，别把旧守护进程打进新包。
 ARM64_BIN="$HOME/workspace/ayu-native-app/Ayu-go-arm64"

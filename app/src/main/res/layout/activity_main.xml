@@ -98,6 +98,90 @@
                                     android:text="正在连接守护进程…"
                                     android:textSize="14sp"
                                     android:textColor="@color/text_secondary" />
+
+                                <!-- 1.0.122（B2 预览）：守护进程在跑时副标题改成两行带图标；
+                                     两行图标同为 20dp、文字都从图标 + 8dp 处起，对齐。
+                                     第一行：终端图标 + PID · 内存条图标 + 内存；
+                                     第二行：时钟图标 + 启用的定时任务数。
+                                     没在跑时这两行隐藏，只显示上面的 ksu_status_sub 纯文字。 -->
+                                <LinearLayout
+                                    android:id="@+id/ksu_status_info"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="vertical"
+                                    android:visibility="gone">
+
+                                    <LinearLayout
+                                        android:id="@+id/ksu_status_row1"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:gravity="center_vertical"
+                                        android:orientation="horizontal">
+
+                                        <ImageView
+                                            android:layout_width="20dp"
+                                            android:layout_height="20dp"
+                                            android:contentDescription="@null"
+                                            android:src="@drawable/ic_terminal" />
+
+                                        <TextView
+                                            android:id="@+id/ksu_status_pid"
+                                            android:layout_width="wrap_content"
+                                            android:layout_height="wrap_content"
+                                            android:layout_marginStart="8dp"
+                                            android:maxLines="1"
+                                            android:textColor="@color/text_secondary"
+                                            android:textSize="14sp" />
+
+                                        <TextView
+                                            android:layout_width="wrap_content"
+                                            android:layout_height="wrap_content"
+                                            android:layout_marginStart="10dp"
+                                            android:layout_marginEnd="10dp"
+                                            android:text="·"
+                                            android:textColor="@color/text_secondary"
+                                            android:textSize="14sp" />
+
+                                        <ImageView
+                                            android:layout_width="20dp"
+                                            android:layout_height="20dp"
+                                            android:contentDescription="@null"
+                                            android:src="@drawable/ic_memory" />
+
+                                        <TextView
+                                            android:id="@+id/ksu_status_mem"
+                                            android:layout_width="wrap_content"
+                                            android:layout_height="wrap_content"
+                                            android:layout_marginStart="8dp"
+                                            android:maxLines="1"
+                                            android:textColor="@color/text_secondary"
+                                            android:textSize="14sp" />
+                                    </LinearLayout>
+
+                                    <LinearLayout
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="6dp"
+                                        android:gravity="center_vertical"
+                                        android:orientation="horizontal">
+
+                                        <ImageView
+                                            android:layout_width="20dp"
+                                            android:layout_height="20dp"
+                                            android:contentDescription="@null"
+                                            android:src="@drawable/ic_clock"
+                                            android:tint="#3482FF" />
+
+                                        <TextView
+                                            android:id="@+id/ksu_status_tasks"
+                                            android:layout_width="wrap_content"
+                                            android:layout_height="wrap_content"
+                                            android:layout_marginStart="8dp"
+                                            android:textColor="@color/text_secondary"
+                                            android:textSize="14sp" />
+                                    </LinearLayout>
+                                </LinearLayout>
                             </LinearLayout>
                         </LinearLayout>
 

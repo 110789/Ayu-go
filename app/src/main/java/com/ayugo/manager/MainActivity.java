@@ -41,6 +41,9 @@ public class MainActivity extends Activity {
 
     private TextView pillRunningValue, pillStoppedValue, statusText;
     private TextView ksuStatusTitle, ksuStatusSub;
+    // 1.0.122：状态卡两行带图标的副标题（B2 预览）——第一行 PID / 内存值（1.0.123 去掉“内存”二字防换行），第二行定时任务数。
+    private View ksuStatusInfo, ksuStatusRow1;
+    private TextView ksuStatusPid, ksuStatusMem, ksuStatusTasks;
     private View ksuStatusCard;
     private RingView statusRing;
     private LinearLayout pillRunning, pillStopped;
@@ -121,6 +124,11 @@ public class MainActivity extends Activity {
         pillStoppedValue = findViewById(R.id.pill_stopped_value);
         ksuStatusTitle = findViewById(R.id.ksu_status_title);
         ksuStatusSub = findViewById(R.id.ksu_status_sub);
+        ksuStatusInfo = findViewById(R.id.ksu_status_info);
+        ksuStatusRow1 = findViewById(R.id.ksu_status_row1);
+        ksuStatusPid = findViewById(R.id.ksu_status_pid);
+        ksuStatusMem = findViewById(R.id.ksu_status_mem);
+        ksuStatusTasks = findViewById(R.id.ksu_status_tasks);
         ksuStatusCard = findViewById(R.id.ksu_status_card);
         statusRing = findViewById(R.id.status_ring);
         pillRunning = findViewById(R.id.pill_running);
@@ -359,13 +367,18 @@ public class MainActivity extends Activity {
     }
 
     /** 状态卡标题直接写状态（参考 2.0.x 的 A 布局），不再用徽章；
-     * 副标题单独一行。右下角是大圆圈 + 里面的勾（1.0.49 起，按用户发的参考图），
+     * 守护进程在跑时副标题是两行带图标（1.0.122 B2 预览）：第一行 PID / 内存值，
+     * 第二行启用的定时任务数；没在跑时只显示一行纯文字副标题。
+     * 右下角是大圆圈 + 里面的勾（1.0.49 起，按用户发的参考图），
      * 圆圈颜色和勾的字跟状态换。 */
     private void setKsuStatus(int state, String sub) {
         if (ksuStatusTitle == null) return;
-        ksuStatusTitle.setText(state == 1 ? "守护进程正常工作"
+        ksuStatusTitle.setText(state == 1 ? "Ayu 守护已就绪"
                 : state == 0 ? "正在连接守护进程" : "守护进程未运行");
         ksuStatusSub.setText(sub);
+        // 1.0.122：只在守护进程在跑时显示两行带图标的副标题，其余状态只显示纯文字副标题。
+        if (ksuStatusSub != null) ksuStatusSub.setVisibility(state == 1 ? View.GONE : View.VISIBLE);
+        if (ksuStatusInfo != null) ksuStatusInfo.setVisibility(state == 1 ? View.VISIBLE : View.GONE);
         // 在跑：卡片磨砂白；没在跑：卡片浅灰，一眼就是“没在跑”。
         if (ksuStatusCard != null) {
             ksuStatusCard.setBackgroundResource(state == 1
@@ -675,11 +688,16 @@ public class MainActivity extends Activity {
                 }).start();
             }
         } else {
-            // 1.0.73：副标题改成守护进程自身的 PID 与内存（用户要求：不要再显示运行中/已停止的个数）。
-            // 读不到 PID（老守护进程还没替换）时只写“系统运行中”，不显示 0。
-            setKsuStatus(1, rep.daemonPid > 0
-                    ? "系统运行中，PID " + rep.daemonPid + " · 内存 " + Models.fmtMem(rep.daemonMemKb)
-                    : "系统运行中");
+            // 1.0.122：副标题两行带图标（B2 预览）——第一行 PID / 内存值，第二行启用的定时任务数；
+            // 1.0.123：第一行去掉“内存”二字（内存条图标已表意），真机上原先“内存 9.6 MB”会换行、MB 掉到第二行。
+            // 旧前缀文案已删。读不到 PID（老守护进程还没替换）时只隐藏第一行，不显示 0。
+            setKsuStatus(1, "");
+            int enabledTasks = 0;
+            for (Models.Task t : rep.tasks) if (t.enabled) enabledTasks++;
+            if (ksuStatusPid != null) ksuStatusPid.setText("PID " + rep.daemonPid);
+            if (ksuStatusMem != null) ksuStatusMem.setText(Models.fmtMem(rep.daemonMemKb));
+            if (ksuStatusTasks != null) ksuStatusTasks.setText("定时任务 " + enabledTasks + " 个在运行");
+            if (ksuStatusRow1 != null) ksuStatusRow1.setVisibility(rep.daemonPid > 0 ? View.VISIBLE : View.GONE);
             setDaemonSwitch(true);
             setSettingsDaemon(true, rep.root, rep.configPath);
         }

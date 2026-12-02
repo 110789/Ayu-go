@@ -348,16 +348,68 @@ func listenPortInodes(port int) map[uint64]bool {
 	return inodes
 }
 
-// listenPortHolders 返回持有给定端口 LISTEN socket 的 PID，以及
-// /proc/net 是否显示该端口上有任何 LISTEN socket（即使没有一个持有
-// 人的 PID 能归属，例如 /proc/<pid>/fd 读不到）。一次 fd 扫描覆盖
-// 全部 inode，免得每端口扫多遍。
-func listenPortHolders(port int) (holders []int, anyListen bool) {
-	inodes := listenPortInodes(port)
-	if len(inodes) == 0 {
-		return nil, false
+// portHoldersResult 是一次 fd 扫描里某个端口的结果。
+type portHoldersResult struct {
+	holders   []int // 持有该端口 LISTEN socket 的 PID
+	anyListen bool  // /proc/net 是否显示该端口有 LISTEN socket
+}
+
+// portHasListener 只读 /proc/net/tcp{,6}，判断给定端口上有没有 LISTEN
+// socket。便宜（两次文件读 + 解析），不扫 fd；只绑 LAN 地址的监听者
+// 也能看见（H7），是拨号之前更可靠的“有人在监听”检查。
+func portHasListener(port int) bool {
+	return len(listenPortInodes(port)) > 0
+}
+
+// scanPortHolders 一次 fd 扫描同时返回多个端口的持有者：只读一次
+// /proc/net/tcp{,6}、只扫一次全系统 fd，结果按端口分发。报告里多个
+// 服务要（重）认领时共用这一次扫描，不再一个端口扫一次（2.1.33）。
+func scanPortHolders(ports []int) map[int]portHoldersResult {
+	want := make(map[int]bool, len(ports))
+	for _, p := range ports {
+		want[p] = true
 	}
-	seen := map[int]bool{}
+	// inode → 端口（只针对请求的端口）。
+	ino2port := map[uint64]int{}
+	anyListen := map[int]bool{}
+	for _, path := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			f := strings.Fields(line)
+			if len(f) < 10 || f[3] != "0A" {
+				continue
+			}
+			addr := f[1]
+			i := strings.LastIndexByte(addr, ':')
+			if i < 0 {
+				continue
+			}
+			p, err := strconv.ParseUint(addr[i+1:], 16, 32)
+			if err != nil || !want[int(p)] {
+				continue
+			}
+			ino, err := strconv.ParseUint(f[9], 10, 64)
+			if err != nil {
+				continue
+			}
+			ino2port[ino] = int(p)
+			anyListen[int(p)] = true
+		}
+	}
+	out := make(map[int]portHoldersResult, len(ports))
+	for _, p := range ports {
+		out[p] = portHoldersResult{anyListen: anyListen[p]}
+	}
+	if len(ino2port) == 0 {
+		return out
+	}
+	// 一次 fd 扫描：每个 fd 只 readlink 一次，命中的 inode 按端口分发。
+	// 同一进程可能持有多个请求端口的 socket，不能像单端口版那样见一
+	// 个就 break；seen 只做同一端口内的去重。
+	seen := map[int]map[int]bool{}
 	for _, pid := range listPIDs() {
 		fds, err := os.ReadDir("/proc/" + strconv.Itoa(pid) + "/fd")
 		if err != nil {
@@ -369,17 +421,34 @@ func listenPortHolders(port int) (holders []int, anyListen bool) {
 				continue
 			}
 			ino, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimPrefix(target, "socket:["), "]"), 10, 64)
-			if err != nil || !inodes[ino] {
+			if err != nil {
 				continue
 			}
-			if !seen[pid] {
-				seen[pid] = true
-				holders = append(holders, pid)
+			port, ok := ino2port[ino]
+			if !ok {
+				continue
 			}
-			break
+			if seen[port] == nil {
+				seen[port] = map[int]bool{}
+			}
+			if !seen[port][pid] {
+				seen[port][pid] = true
+				r := out[port]
+				r.holders = append(r.holders, pid)
+				out[port] = r
+			}
 		}
 	}
-	return holders, true
+	return out
+}
+
+// listenPortHolders 返回持有给定端口 LISTEN socket 的 PID，以及
+// /proc/net 是否显示该端口上有任何 LISTEN socket（即使没有一个持有
+// 人的 PID 能归属，例如 /proc/<pid>/fd 读不到）。一次 fd 扫描覆盖
+// 全部 inode，免得每端口扫多遍。
+func listenPortHolders(port int) (holders []int, anyListen bool) {
+	r := scanPortHolders([]int{port})[port]
+	return r.holders, r.anyListen
 }
 
 // procName 返回进程的短名：argv[0] 的 basename，取不到时退回

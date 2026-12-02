@@ -37,7 +37,7 @@ public class RingView extends View {
         float w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0) return;
         float cx = w / 2f, cy = h / 2f;
-        float sw = dp(9);
+        float sw = dp(11);
         float r = Math.min(w, h) / 2f - sw / 2f - dp(1);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
@@ -54,7 +54,7 @@ public class RingView extends View {
         // 勾
         if (showCheck) {
             paint.setColor(getContext().getColor(R.color.ring_check));
-            paint.setStrokeWidth(dp(6));
+            paint.setStrokeWidth(dp(8));
             float k = r / 52f;
             float x1 = cx - 18f * k, y1 = cy + 2f * k;
             float x2 = cx - 5f * k, y2 = cy + 15f * k;

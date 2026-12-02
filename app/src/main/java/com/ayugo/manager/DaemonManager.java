@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 public class DaemonManager {
 
     public static final String BIN_NAME = "Ayu-go";
-    public static final String VERSION = "2.1.32";
+    public static final String VERSION = "2.1.34";
     /** App 自带的管理目录（配置、日志、运行状态都放这里），用户不用填、不用管。 */
     public static final String FIXED_ROOT = "/data/local/tmp/Ayu-go-app";
     /** 本次启动搬过来的旧目录（没有搬就是 null）；搬家失败时的说明。 */

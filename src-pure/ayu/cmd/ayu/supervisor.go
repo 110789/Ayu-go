@@ -88,6 +88,16 @@ func (d *Daemon) svcLog(s Service, format string, a ...any) {
 	d.lg.Printf(format, a...)
 }
 
+// logStartMsg：手动 start/restart 成功后，把 startSvc 返回的那句结果
+// （"已启动 … PID …" 或端口暂未就绪那句）经 svcLog 写进 daemon.log，
+// 与停那行一致（只在 s.Log 时写）。开机流程不走这里（走 bootLogSvc），
+// 不会重复记两行；启动失败返回错误时不记。
+func (d *Daemon) logStartMsg(id, msg string) {
+	if s, found := d.svcByID(id); found {
+		d.svcLog(s, "%s", msg)
+	}
+}
+
 // resolveID is kept as the single place service identifiers pass through;
 // the pure edition has no magic aliases such as the old "core".
 func (d *Daemon) resolveID(id string) string { return id }
@@ -556,7 +566,13 @@ func (d *Daemon) waitReady(s Service) {
 			if s.Kind != "app" && !alive {
 				return
 			}
-			held, _ := portHeldByOwn(s.Port, d.servicePIDsFrom(s, pids))
+			// 便宜的检查先行（2.1.33）：拨号或 /proc/net 任一显示有人在
+			// 监听，才扫一次确认归属；没人监听时不扫。只拨号会漏掉只绑
+			// LAN 地址的监听者（H7），所以拨号不通时再读一次 /proc/net 兜底。
+			held := false
+			if s.Port > 0 && (portUp(s.Port) || portHasListener(s.Port)) {
+				held, _ = portHeldByOwn(s.Port, d.servicePIDsFrom(s, pids))
+			}
 			if alive && (s.Port == 0 || held) {
 				return
 			}
@@ -640,12 +656,16 @@ func (d *Daemon) startSvc(id string, byUser bool) (string, error) {
 	// /proc/net 查 LISTEN socket 的持有人（任何本地地址都算）；
 	// 查不到归属但 loopback 能拨通时按“未知持有人”拒绝。
 	// 守卫在“已在运行”早返回之后：运行中服务的自有端口不会拦自己。
+	// 便宜的检查先行（2.1.33）：/proc/net 里没有该端口的 LISTEN
+	// socket 且 loopback 拨不通时，端口就是空的，不扫 fd。只拨号会
+	// 漏掉只绑 LAN 地址的监听者（H7），所以以 /proc/net 为主、拨号为辅；
+	// 任一显示有人监听，才扫一次点名持有人。
 	if s.Port > 0 {
-		if pid, name, ok := portForeignHolder(s.Port, nil); ok {
-			d.opMu.Unlock()
-			return "", fmt.Errorf("端口 %d 已被其他进程占用：%s (PID %d)，未启动 %s", s.Port, name, pid, s.Name)
-		}
-		if portUp(s.Port) {
+		if portHasListener(s.Port) || portUp(s.Port) {
+			if pid, name, ok := portForeignHolder(s.Port, nil); ok {
+				d.opMu.Unlock()
+				return "", fmt.Errorf("端口 %d 已被其他进程占用：%s (PID %d)，未启动 %s", s.Port, name, pid, s.Name)
+			}
 			d.opMu.Unlock()
 			return "", fmt.Errorf("端口 %d 已被未知进程占用（无法确认归属），未启动 %s", s.Port, s.Name)
 		}
@@ -931,6 +951,9 @@ func (d *Daemon) runStopCmd(s Service) {
 
 func (d *Daemon) superviseOnce() time.Time {
 	cfg := d.snapshot()
+	// 组展开一轮只算一次（2.1.33）：各服务的 pidsOf 共用这份缓存，
+	// 与 report() 的 O-1 同款；死子进程服务每轮省一次全组扫描。
+	groups := groupCache{}
 	for _, s := range cfg.Services {
 		if s.Kind == "app" && !s.Restart {
 			continue
@@ -950,7 +973,7 @@ func (d *Daemon) superviseOnce() time.Time {
 		if !want {
 			continue
 		}
-		if len(d.pidsOf(s)) > 0 {
+		if len(d.pidsOf(s, groups)) > 0 {
 			if d.noteStable(s) {
 				d.saveState()
 			}

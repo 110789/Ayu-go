@@ -835,10 +835,11 @@ public class MainActivity extends Activity {
             // 1.0.123：第一行去掉“内存”二字（内存条图标已表意），真机上原先“内存 9.6 MB”会换行、MB 掉到第二行。
             // 旧前缀文案已删。读不到 PID（老守护进程还没替换）时只隐藏第一行，不显示 0。
             setKsuStatus(1, "");
-            // J9-P2-5：“在运行”就数真正 running 的任务，别数已启用的——daily 任务
-            // 闲着时也被算成“在运行”，卡片大半天都在显示不真实的状态。
+            // 产品定义（用户 2026-12-03 定）：“在运行”=开着的定时任务，不是正在执行
+            // 的那一秒。数 t.enabled，不数 t.running——凌晨没任务在执行时也应显示
+            // 开着的任务数，而不是 0。以后审查不要再把它“修”回只数正在执行的。
             int runningTasks = 0;
-            for (Models.Task t : rep.tasks) if (t.running) runningTasks++;
+            for (Models.Task t : rep.tasks) if (t.enabled) runningTasks++;
             if (ksuStatusPid != null) ksuStatusPid.setText("PID " + rep.daemonPid);
             if (ksuStatusMem != null) ksuStatusMem.setText(Models.fmtMem(rep.daemonMemKb));
             if (ksuStatusTasks != null) ksuStatusTasks.setText("定时任务 " + runningTasks + " 个在运行");

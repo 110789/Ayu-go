@@ -85,6 +85,7 @@ type Daemon struct {
 	procs       map[string]procInfo
 	children    map[string]procInfo
 	discovered  map[string][]procInfo
+	portOwn     map[string]portOwnEntry // 端口归属缓存（2.1.33）：服务 ID → 上次认领结果，内存里，不持久化
 	desired     map[string]bool
 	bootDone    map[string]bool // bootSequence 已处理过的自启服务（成功或 3 次失败均算）
 	exits       map[string]string
@@ -139,6 +140,7 @@ func newDaemon(p Paths) (*Daemon, error) {
 		procs:      map[string]procInfo{},
 		children:   map[string]procInfo{},
 		discovered: map[string][]procInfo{},
+		portOwn:    map[string]portOwnEntry{},
 		desired:    map[string]bool{},
 		bootDone:   map[string]bool{},
 		exits:      map[string]string{},
@@ -784,6 +786,7 @@ func (d *Daemon) dispatch(r Request) Response {
 			msg, err := d.startSvc(id, true)
 			if err == nil {
 				d.resetBackoff(id)
+				d.logStartMsg(id, msg)
 			}
 			return result(msg, err)
 		case "stop":
@@ -816,6 +819,7 @@ func (d *Daemon) dispatch(r Request) Response {
 			}
 			if err == nil {
 				d.resetBackoff(id)
+				d.logStartMsg(id, m2)
 			}
 			return result(m1+"\n"+m2, err)
 		}
@@ -1625,6 +1629,80 @@ func (d *Daemon) setAlarmDead(dead bool) {
 	d.mu.Unlock()
 }
 
+// portOwnEntry 是端口归属缓存的一项：上次认领时该服务的进程号集合
+// （无序比较）与该端口的归属结论。进程号集合与端口都没变，归属结论
+// 就不会变（端口只能由当时持有它的进程继续持有，换进程才可能易主），
+// 报告时直接用缓存，不扫 fd；只有没缓存、换了端口或进程号变了才重扫。
+type portOwnEntry struct {
+	port      int
+	pids      []int // 展开后的进程号集合（servicePIDsFrom 的结果）
+	held      bool  // 上次认领时，该端口的 LISTEN socket 是否由 pids 里的进程持有
+	anyListen bool  // 上次认领时，/proc/net 是否显示该端口有 LISTEN socket
+}
+
+// samePIDSet 比较两组进程号是否相同（无序、多重集）。
+func samePIDSet(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	n := make(map[int]int, len(a))
+	for _, x := range a {
+		n[x]++
+	}
+	for _, x := range b {
+		if n[x] == 0 {
+			return false
+		}
+		n[x]--
+	}
+	return true
+}
+
+// cachedPortUp 用归属缓存判定端口是否“为该服务而通”。命中时返回
+// (结论, true)，不扫 fd；没命中返回 (false, false)，调用方负责扫一次
+// 再定。/proc/net 里看不到 LISTEN（监听者在别的网络命名空间）时回落
+// 到拨号，与 portUpFor 的回落一致。
+func (d *Daemon) cachedPortUp(s Service, expanded []int) (bool, bool) {
+	d.mu.Lock()
+	e, ok := d.portOwn[s.ID]
+	d.mu.Unlock()
+	if !ok || e.port != s.Port || !samePIDSet(e.pids, expanded) {
+		return false, false
+	}
+	if e.anyListen {
+		return e.held, true
+	}
+	return portUp(s.Port), true
+}
+
+// attributePort 用一次扫描的结果给服务定归属并写缓存。r 是
+// scanPortHolders 对该端口的结果；归属判定与 portUpFor 一致（G-P1-2）。
+func (d *Daemon) attributePort(s Service, expanded []int, r portHoldersResult) bool {
+	held := false
+	if r.anyListen {
+		set := make(map[int]bool, len(expanded))
+		for _, p := range expanded {
+			set[p] = true
+		}
+		for _, h := range r.holders {
+			if set[h] {
+				held = true
+				break
+			}
+		}
+	}
+	d.mu.Lock()
+	if d.portOwn == nil {
+		d.portOwn = map[string]portOwnEntry{}
+	}
+	d.portOwn[s.ID] = portOwnEntry{port: s.Port, pids: append([]int(nil), expanded...), held: held, anyListen: r.anyListen}
+	d.mu.Unlock()
+	if r.anyListen {
+		return held
+	}
+	return portUp(s.Port)
+}
+
 func (d *Daemon) report() Report {
 	cfg := d.snapshot()
 	rep := Report{Version: version, StorageLayout: cfg.StorageLayout, RuntimeDir: filepath.Dir(d.paths.StateFile()), StorageDir: cfg.StorageDir, ConfigPath: d.paths.ConfigFile(), Root: d.paths.Root, LogDir: cfg.LogDir, LogRoot: effectiveLogRoot(d.paths, cfg), CheckSec: int(cfg.checkEvery().Seconds())}
@@ -1648,6 +1726,15 @@ func (d *Daemon) report() Report {
 	// 组展开每份报告只算一次（G-P2-6/O-1）：各服务的 pidsOf 与
 	// servicePIDsFrom 共用这份按 PID 记忆化的 pidsInGroup 结果。
 	groups := groupCache{}
+	// 待（重）认领端口的服务：下标 + 服务 + 展开后的进程号集合。
+	// 循环里只做缓存命中判定，缺失的统一记下来、循环外一次扫完再填，
+	// 不再一个端口扫一次（2.1.33）。
+	type pendingPort struct {
+		idx      int
+		svc      Service
+		expanded []int
+	}
+	var pending []pendingPort
 	for _, s := range cfg.Services {
 		st := SvcStatus{
 			ID: s.ID, Name: s.Name, Kind: s.Kind, Dir: s.Dir, Exe: s.Exe, Args: quoteArgs(s.Args),
@@ -1674,7 +1761,14 @@ func (d *Daemon) report() Report {
 			// 展开后的进程集合（组内子进程也算）同时用于内存统计
 			// 与端口归属：监听子进程是组里的一员，端口才算自己的。
 			expanded := d.servicePIDsFrom(s, pids, groups)
-			st.PortUp = s.Port > 0 && portUpFor(s.Port, expanded)
+			if s.Port > 0 {
+				if up, ok := d.cachedPortUp(s, expanded); ok {
+					st.PortUp = up
+				} else {
+					// 没缓存或进程号变了：先记下来，循环外一次扫完再填。
+					pending = append(pending, pendingPort{idx: len(rep.Services), svc: s, expanded: expanded})
+				}
+			}
 			st.MemKB = d.memFor(s, expanded)
 		}
 		d.mu.Lock()
@@ -1708,6 +1802,17 @@ func (d *Daemon) report() Report {
 			st.GuardMode = "待启动"
 		}
 		rep.Services = append(rep.Services, st)
+	}
+	// 一次 fd 扫描，分发给本份报告里所有待（重）认领的服务。
+	if len(pending) > 0 {
+		ports := make([]int, 0, len(pending))
+		for _, p := range pending {
+			ports = append(ports, p.svc.Port)
+		}
+		results := scanPortHolders(ports)
+		for _, p := range pending {
+			rep.Services[p.idx].PortUp = d.attributePort(p.svc, p.expanded, results[p.svc.Port])
+		}
 	}
 	for _, t := range cfg.Tasks {
 		rep.Tasks = append(rep.Tasks, d.taskStatus(t))

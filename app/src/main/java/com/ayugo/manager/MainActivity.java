@@ -124,6 +124,9 @@ public class MainActivity extends Activity {
     // 1.0.66：当前展开操作按钮的服务 id（同一时间只展开一张卡）；null = 全部收起。
     // renderServices() 每次刷新重建视图，展开状态靠这个字段留住，不随刷新丢掉。
     private String expandedSvcId = null;
+    // 1.0.137：当前展开操作按钮的任务 id（和服务卡的 expandedSvcId 一样，同一时间只展开一张卡）；null = 全部收起。
+    // renderTasks() 每次刷新重建视图，展开状态靠这个字段留住，不随刷新丢掉。
+    private String expandedTaskId = null;
     // 1.0.131：服务卡片长按拖拽排序。列表是 ScrollView + LinearLayout，
     // 没有 RecyclerView/ItemTouchHelper，拖拽全手写：图标上的长按接管手势，
     // 卡片跟手指走、别的卡片平移让出落点，松手后把全量顺序发给守护进程。
@@ -162,6 +165,7 @@ public class MainActivity extends Activity {
             // 1.0.114：两格是严格二态开关，没有“全部”态；旧存档里若是 0，钳到 1。
             if (svcFilter == 0) svcFilter = 1;
             expandedSvcId = savedInstanceState.getString("expandedSvcId");
+            expandedTaskId = savedInstanceState.getString("expandedTaskId");
             currentTab = savedInstanceState.getInt("currentTab", 0);
         }
         UiHelper.applyTheme(this);
@@ -354,6 +358,7 @@ public class MainActivity extends Activity {
         outState.putInt("svcFilter", svcFilter);
         outState.putInt("currentTab", currentTab);
         if (expandedSvcId != null) outState.putString("expandedSvcId", expandedSvcId);
+        if (expandedTaskId != null) outState.putString("expandedTaskId", expandedTaskId);
     }
 
     @Override
@@ -1502,11 +1507,21 @@ public class MainActivity extends Activity {
     }
 
     /** 任务条目（Miuix：大卡里的一行）：图标 + 名字 + 开关；触发信息单独一行顶满宽；
-     * 按钮一行四个等分（1.0.54 起，紧凑版）：运行叫“运行”不叫“立即运行”，四个两字钮一样宽。 */
+     * 按钮一行四个等分（1.0.54 起，紧凑版）：运行叫“运行”不叫“立即运行”，四个两字钮一样宽。
+     * 1.0.137：默认收起，点本行展开后显示分隔线 + 四个操作按钮（和服务卡一样，同一时间只展开一张卡）。 */
     private LinearLayout taskSection(Models.Task t) {
         LinearLayout sec = new LinearLayout(this);
         sec.setOrientation(LinearLayout.VERTICAL);
+        // 1.0.137：宽高显式写死（满宽 × 包内容），和服务卡一样，点按区域盖满整张卡。
+        sec.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         sec.setPadding(0, dp(12), 0, dp(12));
+        // 点本行展开/收起操作按钮；开关和四个按钮自己会吃掉点击，不会误触展开。
+        sec.setClickable(true);
+        sec.setOnClickListener(v -> {
+            expandedTaskId = t.id.equals(expandedTaskId) ? null : t.id;
+            renderTasks();
+        });
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1567,6 +1582,9 @@ public class MainActivity extends Activity {
         meta.setLayoutParams(mp);
         sec.addView(meta);
 
+        // 操作按钮（1.0.137）：默认收起，只有展开的卡片才显示，前面加一条细分隔线。
+        // 点卡片切换展开；开关拨动不触发展开。收起时直接返回。
+        if (expandedTaskId == null || !expandedTaskId.equals(t.id)) return sec;
         // 按钮一行四个等分（1.0.54 起，紧凑版）：运行/日志/编辑/删除，中间一道分隔线。
         sec.addView(thinDivider());
         LinearLayout btns = new LinearLayout(this);

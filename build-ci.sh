@@ -27,7 +27,7 @@ MANIFEST_VC="$(grep -o 'android:versionCode="[^"]*"' "$APP_DIR/src/main/AndroidM
 JAVA_VER="$(grep -o 'VERSION = "[^"]*"' "$APP_DIR/src/main/java/com/ayugo/manager/DaemonManager.java" | head -1 | cut -d'"' -f2)"
 GO_VER="$(grep -o 'var version = "[^"]*"' "$PWD/src-pure/ayu/cmd/ayu/main.go" | cut -d'"' -f2)"
 MAKE_VER="$(grep -o '^VERSION ?= [^ ]*' "$PWD/src-pure/ayu/Makefile" | awk '{print $3}')"
-[ "$MANIFEST_VER" = "1.0.136" ] && [ "$MANIFEST_VC" = "137" ] \
+[ "$MANIFEST_VER" = "1.0.137" ] && [ "$MANIFEST_VC" = "138" ] \
     && [ "$JAVA_VER" = "2.1.34" ] && [ "$GO_VER" = "2.1.34" ] && [ "$MAKE_VER" = "2.1.34" ] \
     || { echo "version mismatch: manifest=$MANIFEST_VER/$MANIFEST_VC Java=$JAVA_VER Go=$GO_VER Makefile=$MAKE_VER"; exit 1; }
 # CI 也编 Go（audit #7 A7-P1-2）：守护进程必须从源码现编进 assets，改了 Go

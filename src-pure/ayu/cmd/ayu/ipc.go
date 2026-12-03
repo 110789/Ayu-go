@@ -183,6 +183,13 @@ type Report struct {
 	// AlarmDead 表示唤醒闹钟已死（loop 连续 5 次失败退出，或创建/重建
 	// 失败）：息屏任务到点不再唤醒，主循环会定期重试重建（A7-P2-29）。
 	AlarmDead bool `json:"alarm_dead,omitempty"`
+	// LogCleanupEnabled / LogCleanupDays 是日志自动清理设定，
+	// LastLogCleanup 是上次清理时间（秒，1.0.144 起）：设置页弹窗预填用。
+	// 注意：这三个字段绝不能加 omitempty——Enabled=false 时一旦省略，
+	// App 的 optBoolean(..., true) 会把“关掉”误读成“开启”。
+	LogCleanupEnabled bool  `json:"log_cleanup_enabled"`
+	LogCleanupDays    int   `json:"log_cleanup_days"`
+	LastLogCleanup    int64 `json:"last_log_cleanup_unix"`
 }
 
 func (r Report) service(id string) (SvcStatus, bool) {

@@ -15,6 +15,15 @@ public class RingView extends View {
     private final RectF arcRect = new RectF();
     private float fraction = 0f; // 0..1，蓝弧占圆的比例
     private boolean showCheck = true;
+    // 1.0.138：绿色模式——KSU 状态卡右下角的大勾圆圈：圆弧 + 勾都用 KSU 绿
+    //（check_green），底圈用淡绿（check_green_track）；默认仍是原来的蓝。
+    private boolean green = false;
+
+    /** 绿色模式开关（状态卡在跑时用绿勾圆圈，不在跑时整个 RingView 直接 GONE）。 */
+    public void setGreen(boolean green) {
+        this.green = green;
+        invalidate();
+    }
 
     public RingView(Context context) {
         super(context);
@@ -43,17 +52,17 @@ public class RingView extends View {
         paint.setStrokeCap(Paint.Cap.ROUND);
         // 底圈
         paint.setStrokeWidth(sw);
-        paint.setColor(getContext().getColor(R.color.ring_track));
+        paint.setColor(getContext().getColor(green ? R.color.check_green_track : R.color.ring_track));
         canvas.drawCircle(cx, cy, r, paint);
-        // 蓝弧：从顶部顺时针
+        // 蓝弧：从顶部顺时针（绿色模式下是绿弧；fraction=1 时整圈都是弧色，底圈看不见）
         if (fraction > 0f) {
-            paint.setColor(getContext().getColor(R.color.ring_arc));
+            paint.setColor(getContext().getColor(green ? R.color.check_green : R.color.ring_arc));
             arcRect.set(cx - r, cy - r, cx + r, cy + r);
             canvas.drawArc(arcRect, -90f, fraction * 360f, false, paint);
         }
         // 勾
         if (showCheck) {
-            paint.setColor(getContext().getColor(R.color.ring_check));
+            paint.setColor(getContext().getColor(green ? R.color.check_green : R.color.ring_check));
             paint.setStrokeWidth(dp(8));
             float k = r / 52f;
             float x1 = cx - 18f * k, y1 = cy + 2f * k;

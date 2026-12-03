@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 双层服务器（1.0.143 起：主页服务行 + 底部导航服务 tab 用；服务图标选择器的
+     server 映射继续用三层机架 ic_svc_server，这个不动）。每层圆角 r=2，圆点在每层左侧。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:pathData="M4,2 H20 A2,2 0 0 1 22,4 V8 A2,2 0 0 1 20,10 H4 A2,2 0 0 1 2,8 V4 A2,2 0 0 1 4,2 Z" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:pathData="M4,14 H20 A2,2 0 0 1 22,16 V20 A2,2 0 0 1 20,22 H4 A2,2 0 0 1 2,20 V16 A2,2 0 0 1 4,14 Z" />
+    <path android:strokeColor="#000000" android:strokeWidth="2.4"
+        android:strokeLineCap="round" android:pathData="M6,6 h0.01 M6,18 h0.01" />
+</vector>

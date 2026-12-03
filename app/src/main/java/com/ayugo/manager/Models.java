@@ -124,6 +124,11 @@ public class Models {
         public boolean alarmDead; // J9-P2-9：守护进程告警循环是否已死（60 秒重建失败后仍死）
         public int daemonPid; // 1.0.73：守护进程自身的 PID
         public long daemonMemKb; // 1.0.73：守护进程自身的常驻内存（KB）
+        // 1.0.144：日志自动清理设定与上次清理时间（日志弹窗预填用；
+        // 老守护进程没有这三个字段时 optBoolean/optInt/optLong 给默认值）。
+        public boolean logCleanupEnabled = true;
+        public int logCleanupDays = 30;
+        public long lastLogCleanupUnix;
         public List<Svc> services = new ArrayList<>();
         public List<String> allServiceIds = new ArrayList<>(); // 1.0.131：全量服务 id（含 hidden 的），按守护进程配置顺序
         public List<Task> tasks = new ArrayList<>();
@@ -136,6 +141,9 @@ public class Models {
             r.alarmDead = o.optBoolean("alarm_dead", false);
             r.daemonPid = o.optInt("daemon_pid", 0);
             r.daemonMemKb = o.optLong("daemon_mem_kb", 0);
+            r.logCleanupEnabled = o.optBoolean("log_cleanup_enabled", true);
+            r.logCleanupDays = o.optInt("log_cleanup_days", 30);
+            r.lastLogCleanupUnix = o.optLong("last_log_cleanup_unix", 0);
             JSONArray svcs = o.optJSONArray("services");
             if (svcs != null) {
                 for (int i = 0; i < svcs.length(); i++) {

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- GitHub 行：猫头描边版（1.0.141 起，替代 1.0.140 的实心圆盘版 ic_github）。
+     轮廓取自官方 GitHub mark 里抠出的猫头（viewBox 0 0 24 24，单轮廓、无圆盘）。
+     只描边不填充：strokeColor 写 #000000，颜色由装它的 ImageView 的
+     android:tint="@color/text_muted" 给（和其它行图标同一资源、跟随浅色/深色）；
+     strokeWidth 1.8 与其它线形图标一致，round 端点/连接。不要设 fillColor、
+     不要用 evenOdd——这条是单轮廓，不需要。24x24 正方形 viewport；
+     猫头在视图盒里占 x 4.33~19.58、y 5.23~16.98（约 64% 宽），按批准的预览原样用，
+     不额外放大。装它的 ImageView 用 fitCenter，绝不拉伸。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M5.68 5.25 L6.25 5.23 L7.15 5.48 L8.1 5.93 L8.95 6.48 L10 6.23 L11.25 6.08 L13.2 6.12 L15 6.48 L15.9 5.88 L16.75 5.48 L17.65 5.23 L18.2 5.23 L18.38 5.55 L18.57 6.4 L18.57 7.7 L18.38 8.45 L18.73 8.85 L19.18 9.6 L19.48 10.45 L19.58 11 L19.58 12.5 L19.43 13.5 L19.12 14.5 L18.48 15.6 L17.75 16.32 L16.65 16.98 L7.25 16.98 L6.1 16.28 L5.48 15.65 L4.98 14.9 L4.62 14.05 L4.33 12.4 L4.33 11.1 L4.48 10.3 L4.93 9.25 L5.53 8.45 L5.33 7.65 L5.33 6.45 L5.48 5.75 L5.68 5.25 Z" />
+</vector>

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 1.0.138：磨砂绿状态卡（KSU 结构 + 玻璃表面）：半透明绿 tint + 顶光 + 斜向反光，
+     和 bg_glass_card 同款做法，只是底填充换成绿；elevation 保持 0，静态磨砂，
+     不做逐帧实时采样。深色版颜色在 values-night。 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/status_green_fill" />
+            <stroke android:width="1dp" android:color="@color/glass_border" />
+            <corners android:radius="32dp" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:type="linear" android:angle="270" android:startColor="@color/glass_sheen_start" android:centerColor="@color/glass_sheen_end" android:endColor="@color/glass_sheen_end" android:centerY="0.55" />
+            <corners android:radius="32dp" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:type="linear" android:angle="315" android:startColor="#00000000" android:centerColor="@color/glass_sheen_diag" android:endColor="#00000000" android:centerX="0.42" android:centerY="0.42" />
+            <corners android:radius="32dp" />
+        </shape>
+    </item>
+</layer-list>

@@ -34,8 +34,8 @@ MANIFEST_VC="$(grep -o 'android:versionCode="[^"]*"' "$APP_DIR/src/main/AndroidM
 JAVA_VER="$(grep -o 'VERSION = "[^"]*"' "$APP_DIR/src/main/java/com/ayugo/manager/DaemonManager.java" | head -1 | cut -d'"' -f2)"
 GO_VER="$(grep -o 'var version = "[^"]*"' "$ROOT_DIR/src-pure/ayu/cmd/ayu/main.go" | cut -d'"' -f2)"
 MAKE_VER="$(grep -o '^VERSION ?= [^ ]*' "$ROOT_DIR/src-pure/ayu/Makefile" | awk '{print $3}')"
-[ "$MANIFEST_VER" = "1.0.137" ] && [ "$MANIFEST_VC" = "138" ] \
-    && [ "$JAVA_VER" = "2.1.34" ] && [ "$GO_VER" = "2.1.34" ] && [ "$MAKE_VER" = "2.1.34" ] \
+[ "$MANIFEST_VER" = "1.0.146" ] && [ "$MANIFEST_VC" = "147" ] \
+    && [ "$JAVA_VER" = "2.1.36" ] && [ "$GO_VER" = "2.1.36" ] && [ "$MAKE_VER" = "2.1.36" ] \
     || { echo "版本不一致：manifest=$MANIFEST_VER/$MANIFEST_VC Java=$JAVA_VER Go=$GO_VER Makefile=$MAKE_VER"; exit 1; }
 # 铁律：改 Go 源码后必须先手动重编再 cp 到 assets。打包前校验 asset 与新编
 # 二进制一致，不一致（或新编文件缺失）直接退出，别把旧守护进程打进新包。

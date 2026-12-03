@@ -981,6 +981,9 @@ func (d *Daemon) superviseOnce() time.Time {
 		}
 		d.tryRestart(s)
 	}
+	// 1.0.144：日志自动清理搭在监督循环里顺带做，每天最多一次，
+	// 不到点时只是一次时间比较，零开销。
+	d.maybeCleanupLogs(cfg)
 	return d.nextRetry()
 }
 

@@ -8,8 +8,8 @@
     <color name="brand_blue">#3482ff</color>
 
     <color name="text_primary">#181a20</color>
-    <color name="text_secondary">#5f6273</color>
-    <color name="text_muted">#8e93a8</color>
+    <color name="text_secondary">#181a20</color>
+    <color name="text_muted">#181a20</color>
     <color name="log_bg">#ccffffff</color>
     <color name="log_text">#181a20</color>
 
@@ -80,6 +80,8 @@
     <color name="pill_border">#ececf0</color>
     <color name="pill_selected_fill">#e8f1ff</color>
     <color name="pill_red_fill">#fdecec</color>
+    <color name="pill_warn_bg">#fdebc8</color>
+    <color name="pill_warn_text">#b45309</color>
     <color name="waves">#e9e9ee</color>
     <!-- 服务图标（1.0.74 起）：六组主色，图标名按组取 tint + bg -->
     <color name="dot_running">#22a06b</color>
@@ -97,4 +99,10 @@
     <color name="svc_tint_gray">#5f6273</color>
     <color name="svc_bg_gray">#ececf0</color>
     <color name="status_off_fill">#66dfe3ee</color>
+    <!-- 1.0.138：磨砂绿状态卡（KSU 结构 + 玻璃表面）：半透明绿 tint 盖在渐变底上，
+         仍一眼看出是绿的、表示“工作正常”；深色版在 values-night。
+         绿勾圆圈：圆弧 + 勾都用 #36D167（KSU 的绿），底圈是淡绿。 -->
+    <color name="status_green_fill">#ccdffae4</color>
+    <color name="check_green">#36d167</color>
+    <color name="check_green_track">#b7ebc9</color>
 </resources>

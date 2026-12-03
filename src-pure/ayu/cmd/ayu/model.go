@@ -188,14 +188,22 @@ type Config struct {
 	CheckSec      int       `json:"check_sec"`
 	Services      []Service `json:"services"`
 	Tasks         []Task    `json:"tasks"`
+	// LogCleanupEnabled / LogCleanupDays 是日志自动清理设定（1.0.144 起）：
+	// 开启时守护进程每天顺带清一次超过保留天数的服务/任务日志。
+	// 旧配置没有这两个字段时 clampConfigRanges 按默认开启、30 天处理
+	// （零值 false 是“没写”不是“关掉”，不能直接当开关读）。
+	LogCleanupEnabled bool `json:"log_cleanup_enabled,omitempty"`
+	LogCleanupDays    int  `json:"log_cleanup_days,omitempty"`
 }
 
 func defaultConfig(_ Paths) Config {
 	return Config{
-		Version:  1,
-		CheckSec: 60,
-		Services: []Service{},
-		Tasks:    []Task{},
+		Version:           1,
+		CheckSec:          60,
+		Services:          []Service{},
+		Tasks:             []Task{},
+		LogCleanupEnabled: true,
+		LogCleanupDays:    30,
 	}
 }
 

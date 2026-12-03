@@ -37,7 +37,7 @@ public class DaemonClient {
 
     public JSONObject call(JSONObject req, int timeoutSec) throws Exception {
         if (bin == null || bin.isEmpty()) throw new Exception("内嵌的 Ayu-go 二进制不可用");
-        if (root == null || root.isEmpty()) throw new Exception("配置目录还没定");
+        if (root == null || root.isEmpty()) throw new Exception("管理目录还没定");
         String cmd = DaemonManager.shellQuote(bin) + " --dir " + DaemonManager.shellQuote(root)
                 + " ipc";
         String out = DaemonManager.runSuInput(cmd, req.toString(), timeoutSec);
@@ -104,6 +104,18 @@ public class DaemonClient {
         if (args != null) req.put("args", args);
         if (data != null) req.put("data", data);
         return call(req, timeoutSec);
+    }
+
+    /** 返回完整响应（含 data）；ok=false 时抛异常（msg 即原因）。
+     *  备份列表这类要读 data 的命令用它，cmd/cmdData 只回 msg。 */
+    public JSONObject cmdFull(String cmd, JSONObject data, String... args) throws Exception {
+        JSONArray a = new JSONArray();
+        for (String s : args) a.put(s);
+        JSONObject resp = request(cmd, a, data);
+        if (!resp.optBoolean("ok", false)) {
+            throw new Exception(resp.optString("msg", "操作失败"));
+        }
+        return resp;
     }
 
     /** 返回 msg；ok=false 时抛异常（msg 即原因）。 */

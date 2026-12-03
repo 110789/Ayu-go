@@ -642,9 +642,9 @@ func TestUnfinishedTaskKeepsRcMinusOne(t *testing.T) {
 	}
 }
 
-// 确认守护进程版本已升到 2.1.34（1.0.134，手动重启启动记进 daemon.log）。
-func TestDaemonVersion2134(t *testing.T) {
-	if version != "2.1.34" {
-		t.Fatalf("守护进程版本应为 2.1.34，得到 %s", version)
+// 确认守护进程版本已升到 2.1.36（1.0.146，立即清理改为全部截断）。
+func TestDaemonVersion2136(t *testing.T) {
+	if version != "2.1.36" {
+		t.Fatalf("守护进程版本应为 2.1.36，得到 %s", version)
 	}
 }

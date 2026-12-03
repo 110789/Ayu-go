@@ -49,31 +49,34 @@ public class MainActivity extends Activity {
     private String rootDir = "";
     private String lastConfigPath = "";
     private Models.Report report;
-    private int currentTab; // 0 服务 1 任务 2 设置
+    private int currentTab; // 1.0.138：0 主页 1 服务 2 任务 3 设置（默认 0）
     private int svcFilter = 1; // 0 全部 1 仅运行中 2 仅已停止（1.0.74 起默认只显示运行中的）
 
-    private TextView pillRunningValue, pillStoppedValue, statusText;
+    private TextView statusText;
     private TextView ksuStatusTitle, ksuStatusSub;
-    // 1.0.122：状态卡两行带图标的副标题（B2 预览）——第一行 PID / 内存值（1.0.123 去掉“内存”二字防换行），第二行定时任务数。
-    private View ksuStatusInfo, ksuStatusRow1;
-    private TextView ksuStatusPid, ksuStatusMem, ksuStatusTasks;
+    // 1.0.138：主页状态卡只剩版本行与 PID 行（只在守护进程在跑时显示，
+    // 服务数/任务数/内存搬到下面的信息卡）；圆环是满弧 + 勾的绿环，不再按运行数画比例。
+    private TextView homeStatusVersion, homeStatusPid;
     private View ksuStatusCard;
     private RingView statusRing;
-    private LinearLayout pillRunning, pillStopped;
-    // 1.0.72：圆环蓝弧的比例（运行数/总数），applyReport 里算、setKsuStatus 里画。
-    private float statusRingFraction = 0f;
-    // 1.0.101：设置页守护进程卡按设计稿拆成三行：右上状态徽标 + 管理目录 + 配置。
-    private TextView settingsDaemonState, settingsRootValue, settingsConfigValue;
-    private LinearLayout pageServices, pageTasks, pageSettings, statusBar;
+    // 1.0.138：主页信息卡四行（服务/定时任务/运行时长/内存）+ 服务页筛选 pill；
+    // 设置页守护进程摘要（“运行中”/“已退出”，取代旧的右上徽标）+ 管理目录/监督间隔行 + 版本脚。
+    private TextView homeSvcValue, homeTaskValue, homeUptimeValue, homeMemValue;
+    private TextView homeSvcStoppedPill; // 1.0.143：主页服务行右侧“未运行”橙色警示药丸
+    private TextView filterRunning, filterStopped;
+    private TextView settingsDaemonSummary, settingsRootValue, settingsConfigValue;
+    private TextView settingsIntervalValue;
+    private LinearLayout pageHome, pageServices, pageTasks, pageSettings, statusBar;
     // 没重试按钮的提示 3 秒后自己关（1.0.54 起）：只留一个 Runnable 反复用，显示新提示先撤掉旧的定时。
     // 1.0.99：原来只关条不放回 + 钮，3 秒提示消失后 + 钮一直没了，要切页才回来；
     // 现在直接走 hideStatus()（它关条 + 按当前页放回 + 钮）。不能在这里直接写 fabAdd/currentTab，
     // 它们在类里声明在后面，字段初始化器里引用会报 illegal forward reference。
     private final Runnable hideStatusRunnable = () -> hideStatus();
     private LinearLayout servicesContainer, tasksContainer;
-    private LinearLayout tabServices, tabTasks, tabSettings;
-    private ImageView tabServicesIcon, tabTasksIcon, tabSettingsIcon;
-    private TextView tabServicesLabel, tabTasksLabel, tabSettingsLabel;
+    // 1.0.138：底栏 4 页——主页(0) / 服务(1) / 定时任务(2) / 设置(3)。
+    private LinearLayout tabHome, tabServices, tabTasks, tabSettings;
+    private ImageView tabHomeIcon, tabServicesIcon, tabTasksIcon, tabSettingsIcon;
+    private TextView tabHomeLabel, tabServicesLabel, tabTasksLabel, tabSettingsLabel;
     // 底栏选中项的玻璃块（1.0.61 起）：一块独立的 pill，切换时弹性滑到选中页签下面。
     private View tabIndicator;
     private ObjectAnimator tabIndicatorAnim; // J-P2-18：存着，起新动画前先取消旧的
@@ -86,7 +89,8 @@ public class MainActivity extends Activity {
     // 与状态条（状态条在时不显示），见 updateFabVisibility()。
     private boolean fabScrollHidden = false;
     private boolean fabShown = true; // FAB 当前是不是显示着（动画状态，避免重复起动画）
-    private EditText etInterval, etRootDir;
+    // 1.0.138：配置目录与监督间隔的输入框不再摆在设置页上，改成箭头行 + 弹窗；
+    // 弹窗里的 EditText 是局部变量（见 showDirDialog/showIntervalDialog），这里不再留字段。
     private TextView tvNotifyHint;
     private Switch swAutostart;
     private Switch swDaemon;
@@ -121,6 +125,12 @@ public class MainActivity extends Activity {
     private boolean alarmDead = false;
     private volatile boolean refreshRunning = false;
     private int refreshFailCount = 0; // J-P1-10：连续刷新失败计数
+    // 1.0.139：守护进程启动时刻（elapsedRealtime 轴毫秒），按 PID 缓存。
+    // 运行时长按它算，不再用开机时长减 60 秒估。-1 = 还没读到。
+    private volatile long daemonStartElapsedMs = -1;
+    private volatile int daemonStartPid = -1;
+    private volatile boolean daemonStartReading = false; // 正在后台读 /proc，防重复发 su
+    private volatile long daemonStartRetryAtMs = 0; // 读失败后最早可重试的时刻（防 su 风暴）
     // 1.0.66：当前展开操作按钮的服务 id（同一时间只展开一张卡）；null = 全部收起。
     // renderServices() 每次刷新重建视图，展开状态靠这个字段留住，不随刷新丢掉。
     private String expandedSvcId = null;
@@ -173,35 +183,42 @@ public class MainActivity extends Activity {
         UiHelper.setupEdgeToEdge(this);
         UiHelper.applyInsets(findViewById(R.id.root_layout));
 
-        pillRunningValue = findViewById(R.id.pill_running_value);
-        pillStoppedValue = findViewById(R.id.pill_stopped_value);
         ksuStatusTitle = findViewById(R.id.ksu_status_title);
         ksuStatusSub = findViewById(R.id.ksu_status_sub);
-        ksuStatusInfo = findViewById(R.id.ksu_status_info);
-        ksuStatusRow1 = findViewById(R.id.ksu_status_row1);
-        ksuStatusPid = findViewById(R.id.ksu_status_pid);
-        ksuStatusMem = findViewById(R.id.ksu_status_mem);
-        ksuStatusTasks = findViewById(R.id.ksu_status_tasks);
+        homeStatusVersion = findViewById(R.id.home_status_version);
+        homeStatusPid = findViewById(R.id.home_status_pid);
         ksuStatusCard = findViewById(R.id.ksu_status_card);
         statusRing = findViewById(R.id.status_ring);
-        pillRunning = findViewById(R.id.pill_running);
-        pillStopped = findViewById(R.id.pill_stopped);
-        settingsDaemonState = findViewById(R.id.settings_daemon_state);
+        if (statusRing != null) statusRing.setGreen(true); // 1.0.138：状态环是绿的（满弧 + 勾）
+        homeSvcValue = findViewById(R.id.home_svc_value);
+        homeSvcStoppedPill = findViewById(R.id.home_svc_stopped_pill);
+        homeTaskValue = findViewById(R.id.home_task_value);
+        homeUptimeValue = findViewById(R.id.home_uptime_value);
+        homeMemValue = findViewById(R.id.home_mem_value);
+        filterRunning = findViewById(R.id.filter_running);
+        filterStopped = findViewById(R.id.filter_stopped);
+        settingsDaemonSummary = findViewById(R.id.settings_daemon_summary);
         settingsRootValue = findViewById(R.id.settings_root_value);
         settingsConfigValue = findViewById(R.id.settings_config_value);
+        settingsIntervalValue = findViewById(R.id.settings_interval_value);
+        // 1.0.139：软件版本号不显示（用户不要），设置页底的小字已删，这里不再从清单取版本。
         statusText = findViewById(R.id.status_text);
         statusBar = findViewById(R.id.status_bar);
+        pageHome = findViewById(R.id.page_home);
         pageServices = findViewById(R.id.page_services);
         pageTasks = findViewById(R.id.page_tasks);
         pageSettings = findViewById(R.id.page_settings);
         servicesContainer = findViewById(R.id.services_container);
         tasksContainer = findViewById(R.id.tasks_container);
+        tabHome = findViewById(R.id.tab_home);
         tabServices = findViewById(R.id.tab_services);
         tabTasks = findViewById(R.id.tab_tasks);
         tabSettings = findViewById(R.id.tab_settings);
+        tabHomeIcon = findViewById(R.id.tab_home_icon);
         tabServicesIcon = findViewById(R.id.tab_services_icon);
         tabTasksIcon = findViewById(R.id.tab_tasks_icon);
         tabSettingsIcon = findViewById(R.id.tab_settings_icon);
+        tabHomeLabel = findViewById(R.id.tab_home_label);
         tabServicesLabel = findViewById(R.id.tab_services_label);
         tabTasksLabel = findViewById(R.id.tab_tasks_label);
         tabSettingsLabel = findViewById(R.id.tab_settings_label);
@@ -211,20 +228,22 @@ public class MainActivity extends Activity {
         if (navContainer != null) navContainer.post(() -> placeTabIndicator(false));
         btnStatusAction = findViewById(R.id.btn_status_action);
         fabAdd = findViewById(R.id.fab_add);
-        etInterval = findViewById(R.id.et_interval);
-        etRootDir = findViewById(R.id.et_rootdir);
         tvNotifyHint = findViewById(R.id.tv_notify_hint);
 
         rootDir = prefs().getString("root_dir", "");
-        etRootDir.setText(rootDir.isEmpty() ? DaemonManager.FIXED_ROOT : rootDir);
+        // 1.0.139：上次读到的守护进程启动时刻（pid → elapsedRealtime 轴毫秒），
+        // 读到过就直接用，首屏不用等 su；PID 对不上时 updateHomeUptime 会重读。
+        daemonStartPid = prefs().getInt("daemon_start_pid", -1);
+        daemonStartElapsedMs = prefs().getLong("daemon_start_elapsed_ms", -1);
 
-        tabServices.setOnClickListener(v -> showTab(0));
-        tabTasks.setOnClickListener(v -> showTab(1));
-        tabSettings.setOnClickListener(v -> showTab(2));
-        // 悬浮钮按当前页分流（1.0.52 起）：服务页加服务，任务页加任务，设置页不显示。
+        tabHome.setOnClickListener(v -> showTab(0));
+        tabServices.setOnClickListener(v -> showTab(1));
+        tabTasks.setOnClickListener(v -> showTab(2));
+        tabSettings.setOnClickListener(v -> showTab(3));
+        // 悬浮钮按当前页分流（1.0.52 起）：服务页加服务，任务页加任务，主页/设置页不显示。
         if (fabAdd != null) {
             fabAdd.setOnClickListener(v -> {
-                if (currentTab == 1) {
+                if (currentTab == 2) {
                     startActivity(new Intent(this, AddTaskActivity.class));
                 } else {
                     startActivity(new Intent(this, AddServiceActivity.class));
@@ -232,33 +251,60 @@ public class MainActivity extends Activity {
             });
         }
         // 1.0.113：FAB 显隐改回方向式（下滑隐藏、上滑显示）：整页共用一个 ScrollView，
-        // 三页都在里面；设置页本来就不显示 FAB，滚动回调里直接跳过（onMainScroll 里判）。
+        // 四页都在里面；主页和设置页本来就不显示 FAB，滚动回调里直接跳过（onMainScroll 里判）。
         // minSdk 26，setOnScrollChangeListener（API 23+）不用再判版本。
         mainScroll = findViewById(R.id.main_scroll); // 1.0.131：字段，供拖拽时禁滚动与 auto-scroll 用
         if (mainScroll != null) {
             mainScroll.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) ->
                     onMainScroll(scrollY, oldScrollY));
         }
-        pillRunning.setOnClickListener(v -> {
-            showTab(0);
-            // 1.0.114：严格二态开关——点“运行中”就只看运行中的，没有回到全部。
+        // 1.0.138：主页行。服务/定时任务行跳页；查看日志开 daemon.log；GitHub 跳外部浏览器。
+        findViewById(R.id.home_svc_row).setOnClickListener(v -> showTab(1));
+        // 1.0.143：点橙色“未运行”药丸 → 切服务页并应用“未运行”筛选（复用 filterStopped
+        // 已有的点选逻辑，不另写筛选实现；先筛后切页，切页的刷新也会按该筛选渲染）。
+        // 点行其它区域仍只切页，不改筛选。药丸只在有未运行服务时才显示。
+        if (homeSvcStoppedPill != null) {
+            homeSvcStoppedPill.setOnClickListener(v -> {
+                if (filterStopped != null) filterStopped.performClick();
+                showTab(1);
+            });
+        }
+        findViewById(R.id.home_task_row).setOnClickListener(v -> showTab(2));
+        findViewById(R.id.home_log_row).setOnClickListener(v -> openDaemonLog());
+        findViewById(R.id.home_github_row).setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW,
+                        android.net.Uri.parse("https://github.com/110789/Ayu-go")));
+            } catch (Exception e) {
+                toast("打不开浏览器：" + e.getMessage());
+            }
+        });
+        // 1.0.139：顶栏刷新按钮已删（用户不要），刷新只走切页/回前台/操作后自动刷。
+        // 1.0.114：严格二态开关——点“运行中”就只看运行中的，点“未运行”就只看已停止的，没有回到全部。
+        filterRunning.setOnClickListener(v -> {
             svcFilter = 1;
+            setSvcFilterPills();
             renderServices();
         });
-        pillStopped.setOnClickListener(v -> {
-            showTab(0);
-            // 1.0.114：点“未运行”就只看已停止的，没有回到全部。
+        filterStopped.setOnClickListener(v -> {
             svcFilter = 2;
+            setSvcFilterPills();
             renderServices();
         });
+        setSvcFilterPills();
         btnStatusAction.setOnClickListener(v -> bootstrap());
-        findViewById(R.id.btn_probe_dir).setOnClickListener(v -> probeDir());
+        // 设置页行：管理目录（1.0.144 起可点改目录，原“配置目录”行已合并进来）/
+        // 监督间隔改成弹窗（Miuix 的做法），重新加载配置直接跑 reload。
+        // 三行新功能（1.0.144）：日志自动清理 / 检查更新 / 配置备份与恢复。
+        findViewById(R.id.settings_root_row).setOnClickListener(v -> showDirDialog());
+        findViewById(R.id.settings_interval_row).setOnClickListener(v -> showIntervalDialog());
+        findViewById(R.id.settings_reload_row).setOnClickListener(v -> runCmd("reload"));
+        findViewById(R.id.settings_log_cleanup_row).setOnClickListener(v -> showLogCleanupDialog());
+        findViewById(R.id.settings_check_update_row).setOnClickListener(v -> showCheckUpdateDialog());
+        findViewById(R.id.settings_backup_row).setOnClickListener(v -> showBackupDialog());
         // root 方式发通知要走这个包的通知权限（Android 13+）：没开就弹一次系统授权，
         // 拒绝了也不再追问，守护进程发通知失败只记日志。
         requestNotificationPermission();
-        findViewById(R.id.btn_save_dir).setOnClickListener(v -> saveDir());
-        findViewById(R.id.btn_reload).setOnClickListener(v -> runCmd("reload"));
-        findViewById(R.id.btn_interval).setOnClickListener(v -> saveInterval());
         swDaemon = findViewById(R.id.sw_daemon);
         swDaemon.setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null); // 1.0.74：软件层，免得硬件层残帧拖影（和服务开关同款修法）
         swDaemon.setOnCheckedChangeListener((v, checked) -> {
@@ -374,22 +420,24 @@ public class MainActivity extends Activity {
 
     private void showTab(int tab) {
         currentTab = tab;
-        pageServices.setVisibility(tab == 0 ? View.VISIBLE : View.GONE);
-        pageTasks.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
-        pageSettings.setVisibility(tab == 2 ? View.VISIBLE : View.GONE);
-        // 添加服务的悬浮钮在服务页和任务页显示，设置页隐藏（1.0.52 起）。
+        pageHome.setVisibility(tab == 0 ? View.VISIBLE : View.GONE);
+        pageServices.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
+        pageTasks.setVisibility(tab == 2 ? View.VISIBLE : View.GONE);
+        pageSettings.setVisibility(tab == 3 ? View.VISIBLE : View.GONE);
+        // 添加服务的悬浮钮在服务页和任务页显示，主页和设置页隐藏（1.0.52 起）。
         // 1.0.99：状态条在时不把 + 钮放回来——原来切页就无条件 VISIBLE，粘住的带重试状态条
         // 会被 FAB 盖住（FAB 是 Button，默认 stateListAnimator 带 z 值，盖在 elevation 0 的条上面）。
-        // 1.0.113：切页时 FAB 先显示（设置页不显示），方向状态清掉，
+        // 1.0.113：切页时 FAB 先显示（主页和设置页不显示），方向状态清掉，
         // 显隐统一走 updateFabVisibility()。
         fabScrollHidden = false;
         updateFabVisibility();
-        setTabStyle(tabServices, tabServicesIcon, tabServicesLabel, tab == 0);
-        setTabStyle(tabTasks, tabTasksIcon, tabTasksLabel, tab == 1);
-        setTabStyle(tabSettings, tabSettingsIcon, tabSettingsLabel, tab == 2);
+        setTabStyle(tabHome, tabHomeIcon, tabHomeLabel, tab == 0);
+        setTabStyle(tabServices, tabServicesIcon, tabServicesLabel, tab == 1);
+        setTabStyle(tabTasks, tabTasksIcon, tabTasksLabel, tab == 2);
+        setTabStyle(tabSettings, tabSettingsIcon, tabSettingsLabel, tab == 3);
         // 选中项的玻璃块弹性滑过去（1.0.61 起）。
         placeTabIndicator(true);
-        if (tab == 2) {
+        if (tab == 3) {
             refreshAutostartState();
             refreshNotifyHint();
         } else if (client != null) {
@@ -410,8 +458,9 @@ public class MainActivity extends Activity {
      *  布局还没量出宽高时直接返回，等下一次 post 再定。 */
     private void placeTabIndicator(boolean animate) {
         if (tabIndicator == null || navContainer == null) return;
-        LinearLayout target = currentTab == 0 ? tabServices
-                : currentTab == 1 ? tabTasks : tabSettings;
+        LinearLayout target = currentTab == 0 ? tabHome
+                : currentTab == 1 ? tabServices
+                : currentTab == 2 ? tabTasks : tabSettings;
         if (target == null) return;
         int w = target.getWidth();
         int h = target.getHeight();
@@ -439,27 +488,29 @@ public class MainActivity extends Activity {
     }
 
     /** 状态卡标题直接写状态（参考 2.0.x 的 A 布局），不再用徽章；
-     * 守护进程在跑时副标题是两行带图标（1.0.122 B2 预览）：第一行 PID / 内存值，
-     * 第二行启用的定时任务数；没在跑时只显示一行纯文字副标题。
-     * 右下角是大圆圈 + 里面的勾（1.0.49 起，按用户发的参考图），
-     * 圆圈颜色和勾的字跟状态换。 */
+     *  1.0.138：主页是 KSU 式绿状态卡——在跑时标题“守护已就绪”、版本行 + PID 行
+     *  显示、右下角绿环满弧 + 勾（RingView 绿模式）；没在跑时只显示一行纯文字副标题，
+     *  卡片换成灰玻璃（bg_status_card_off），环和版本/PID 行隐藏。
+     *  副标题 sub 只在没在跑时用（连接中 / 没起来 / 已退出）。 */
     private void setKsuStatus(int state, String sub) {
         if (ksuStatusTitle == null) return;
-        ksuStatusTitle.setText(state == 1 ? "Ayu 守护已就绪"
+        ksuStatusTitle.setText(state == 1 ? "守护已就绪"
                 : state == 0 ? "正在连接守护进程" : "守护进程未运行");
         ksuStatusSub.setText(sub);
-        // 1.0.122：只在守护进程在跑时显示两行带图标的副标题，其余状态只显示纯文字副标题。
+        // 1.0.138：副标题只在没在跑时显示；在跑时显示版本行 + PID 行。
         if (ksuStatusSub != null) ksuStatusSub.setVisibility(state == 1 ? View.GONE : View.VISIBLE);
-        if (ksuStatusInfo != null) ksuStatusInfo.setVisibility(state == 1 ? View.VISIBLE : View.GONE);
-        // 在跑：卡片磨砂白；没在跑：卡片浅灰，一眼就是“没在跑”。
+        if (homeStatusVersion != null) homeStatusVersion.setVisibility(state == 1 ? View.VISIBLE : View.GONE);
+        if (homeStatusPid != null) homeStatusPid.setVisibility(state == 1 ? View.VISIBLE : View.GONE);
+        // 在跑：卡片磨砂绿；没在跑：卡片灰玻璃，一眼就是“没在跑”。
         if (ksuStatusCard != null) {
             ksuStatusCard.setBackgroundResource(state == 1
-                    ? R.drawable.bg_glass_card : R.drawable.bg_status_card_off);
+                    ? R.drawable.bg_status_card_green : R.drawable.bg_status_card_off);
         }
-        // 1.0.72：圆环只在守护进程在跑时画蓝弧和勾（弧长 = 运行数/总数，applyReport 里算好存在
-        // statusRingFraction）；没在跑只画底圈。
+        // 1.0.138：圆环只在守护进程在跑时画满弧 + 勾（绿模式，RingView.setGreen）；
+        // 没在跑只留空位不画（gone，卡片随之变矮）。
         if (statusRing != null) {
-            statusRing.setProgress(state == 1 ? statusRingFraction : 0f, state == 1);
+            statusRing.setVisibility(state == 1 ? View.VISIBLE : View.GONE);
+            if (state == 1) statusRing.setProgress(1f, true);
         }
     }
 
@@ -485,17 +536,16 @@ public class MainActivity extends Activity {
         swDaemon.jumpDrawablesToCurrentState();
     }
 
-    /** 1.0.101：设置页守护进程卡按设计稿拆成三行：右上状态徽标（运行中绿/已退出灰）
-     *  + 管理目录 + 配置。空值显示“—”。 */
+    /** 1.0.138：设置页守护进程卡按 KSU 偏好列表重排——守护进程行是“标题 + 摘要 +
+     *  开关”（摘要只写“运行中”/“已退出”，不再有右上徽标），下面是管理目录行与配置行
+     *  （只显示文件名，1.0.102 起）；监督间隔的值由 renderReport 回填
+     *  （setSettingsInterval）。1.0.144：“配置目录”行已合并进管理目录行
+     *  （管理目录行可点改目录），这里不再回填它。空值显示“—”。 */
     private void setSettingsDaemon(boolean running, String root, String config) {
-        if (settingsDaemonState != null) {
-            // J9-P2-9：告警循环死了也要看得见——徽标上直接标出来，别只在日志里。
-            settingsDaemonState.setText(running
+        if (settingsDaemonSummary != null) {
+            // J9-P2-9：告警循环死了也要看得见——摘要上直接标出来，别只在日志里。
+            settingsDaemonSummary.setText(running
                     ? (alarmDead ? "运行中 · 告警异常" : "运行中") : "已退出");
-            settingsDaemonState.setBackgroundResource(running
-                    ? R.drawable.bg_pill_running : R.drawable.bg_pill);
-            settingsDaemonState.setTextColor(getColor(running
-                    ? R.color.svc_tint_green : R.color.text_secondary));
         }
         if (settingsRootValue != null) {
             settingsRootValue.setText(root == null || root.isEmpty() ? "—" : root);
@@ -504,6 +554,173 @@ public class MainActivity extends Activity {
             // 1.0.102：配置行只显示文件名（叫什么名字就显示什么），不用显示完整路径。
             settingsConfigValue.setText(fileNameOf(config));
         }
+    }
+
+    /** 设置页“监督间隔”行的值（箭头行 + 弹窗里的输入框共用这个值）。 */
+    private void setSettingsInterval(int sec) {
+        if (settingsIntervalValue != null) {
+            settingsIntervalValue.setText(sec + " 秒");
+        }
+    }
+
+    /** 1.0.139：主页“查看日志”入口。守护进程日志路径不写死——先按配置解析，
+     *  再回退探查，实在没有才明确提示，不打开一个只会显示“读日志失败”的页面。
+     *  根因（1.0.138）：旧版 daemonLogPath() 只认 <root>/日志/管理器/daemon.log
+     *  这一条路；但守护进程写 daemon.log 的位置由配置决定（Go 的 managerLogDir：
+     *  StorageDir+分类布局 → <StorageDir>/日志/管理器；StorageDir 平铺 →
+     *  <StorageDir>；没设 StorageDir 但设了 LogDir → <LogDir>/开机；都没设 →
+     *  <Root>/开机）。配置一换目录，写死的那条路就找不到文件，tail 退出非零，
+     *  LogActivity 只剩一句含糊的“读日志失败”，用户就觉得“看不了”。点击本身
+     *  是接线的（home_log_row 有监听），错的是路径解析。 */
+    private void openDaemonLog() {
+        new Thread(() -> {
+            final String path = resolveDaemonLogPath();
+            UiHelper.runOnUiSafe(this, () -> {
+                if (path == null) {
+                    toast("守护进程日志还不存在");
+                } else {
+                    openLog("守护进程", path);
+                }
+            });
+        }).start();
+    }
+
+    /** 按 Go 的 managerLogDir 规则算出 daemon.log 的主路径，再按分类/平铺/
+     *  开机三条候选回退探查，返回第一个存在的文件，实在没有返回 null。
+     *  只发一次 su（一个 for 循环探完所有候选），点一次查一次，不轮询。 */
+    private String resolveDaemonLogPath() {
+        String root = rootDir.isEmpty() ? DaemonManager.FIXED_ROOT : rootDir;
+        // 先读配置（lastConfigPath 是最近一次报告里的 config_path），按 Go 的
+        // managerLogDir 规则算主路径；读不到配置就只用 root 下的候选回退。
+        String storageDir = "", storageLayout = "", logDir = "";
+        String cfg = lastConfigPath == null ? "" : lastConfigPath;
+        if (!cfg.isEmpty()) {
+            String json = DaemonManager.runSu("cat " + DaemonManager.shellQuote(cfg), 5);
+            if (json != null) {
+                try {
+                    org.json.JSONObject o = new org.json.JSONObject(json);
+                    storageDir = o.optString("storage_dir", "");
+                    storageLayout = o.optString("storage_layout", "");
+                    logDir = o.optString("log_dir", "");
+                } catch (Exception ignored) {}
+            }
+        }
+        String main;
+        if ("categorized".equals(storageLayout) && !storageDir.isEmpty()) {
+            main = storageDir + "/日志/管理器/daemon.log";
+        } else if (!storageDir.isEmpty()) {
+            main = storageDir + "/daemon.log";
+        } else if (!logDir.isEmpty()) {
+            main = logDir + "/开机/daemon.log";
+        } else {
+            main = root + "/开机/daemon.log";
+        }
+        java.util.ArrayList<String> cands = new java.util.ArrayList<>();
+        cands.add(main);
+        cands.add(root + "/日志/管理器/daemon.log");
+        cands.add(root + "/daemon.log");
+        cands.add(root + "/开机/daemon.log");
+        // 去重（主路径可能和某个候选相同），保持顺序。
+        java.util.ArrayList<String> uniq = new java.util.ArrayList<>();
+        for (String p : cands) if (!uniq.contains(p)) uniq.add(p);
+        StringBuilder cmd = new StringBuilder();
+        for (String p : uniq) {
+            if (cmd.length() > 0) cmd.append(" ");
+            cmd.append(DaemonManager.shellQuote(p));
+        }
+        String out = DaemonManager.runSu("for p in " + cmd + "; do [ -f \"$p\" ] && { echo \"$p\"; exit 0; }; done; exit 1", 5);
+        if (out == null || out.trim().isEmpty()) return null;
+        return out.trim().split("\n")[0];
+    }
+
+    /** 服务页筛选小 pill 的选中态（1.0.138）：选中是蓝底白字，未选中是灰底灰字。 */
+    private void setSvcFilterPills() {
+        if (filterRunning == null || filterStopped == null) return;
+        boolean running = svcFilter == 1;
+        filterRunning.setBackgroundResource(running
+                ? R.drawable.bg_filter_selected : R.drawable.bg_pill);
+        filterRunning.setTextColor(getColor(running
+                ? R.color.tab_selected_text : R.color.text_secondary));
+        filterRunning.setTypeface(null, running ? android.graphics.Typeface.BOLD
+                : android.graphics.Typeface.NORMAL);
+        filterStopped.setBackgroundResource(!running
+                ? R.drawable.bg_filter_selected : R.drawable.bg_pill);
+        filterStopped.setTextColor(getColor(!running
+                ? R.color.tab_selected_text : R.color.text_secondary));
+        filterStopped.setTypeface(null, !running ? android.graphics.Typeface.BOLD
+                : android.graphics.Typeface.NORMAL);
+    }
+
+    /** 1.0.139：主页“运行时长”行。按守护进程进程的真实启动时间算，精确到秒。
+     *  数据来源：/proc/<守护进程PID>/stat 的 starttime 字段（开机后的时钟滴答，
+     *  CLK_TCK=100），启动时刻 = starttime*10 毫秒（elapsedRealtime 轴）。
+     *  App 进程看不到 root 进程的 /proc（hidepid），所以用 su 读；只在 PID
+     *  变化时读一次，读到后缓存（pid → 启动时刻，持久化到偏好），之后直接用
+     *  缓存算，不再发 su。手动重启守护进程 → PID 变了 → 重新读 → 从 0 计。
+     *  没读到时先显示“—”，读到后自动纠正；守护进程没在跑（pid<=0）时显示“—”。
+     *  读失败时 30 秒内不再重试（防 su 风暴），下次报告来时再试。 */
+    private void updateHomeUptime(int pid) {
+        if (homeUptimeValue == null) return;
+        if (pid <= 0) {
+            homeUptimeValue.setText("—");
+            return;
+        }
+        if (daemonStartPid == pid && daemonStartElapsedMs >= 0) {
+            long sec = (android.os.SystemClock.elapsedRealtime() - daemonStartElapsedMs) / 1000;
+            if (sec < 0) sec = 0;
+            String up = Models.fmtUptime(sec);
+            if (up.startsWith("已运行 ")) up = up.substring("已运行 ".length());
+            homeUptimeValue.setText(up);
+            return;
+        }
+        homeUptimeValue.setText("—");
+        if (daemonStartReading) return;
+        if (android.os.SystemClock.elapsedRealtime() < daemonStartRetryAtMs) return;
+        daemonStartReading = true;
+        final int wantPid = pid;
+        new Thread(() -> {
+            long startMs = readDaemonStartMs(wantPid);
+            UiHelper.runOnUiSafe(this, () -> {
+                daemonStartReading = false;
+                if (startMs >= 0) {
+                    daemonStartPid = wantPid;
+                    daemonStartElapsedMs = startMs;
+                    prefs().edit().putInt("daemon_start_pid", wantPid)
+                            .putLong("daemon_start_elapsed_ms", startMs).apply();
+                } else {
+                    // 读失败（无 root、进程已死、解析失败）：30 秒内不再重试。
+                    daemonStartRetryAtMs = android.os.SystemClock.elapsedRealtime() + 30000;
+                }
+                // 读到了就纠正显示；读不到就保持“—”，下次报告来时再试（不瞎估）。
+                if (report != null) updateHomeUptime(report.daemonPid);
+            });
+        }).start();
+    }
+
+    /** 读 /proc/<pid>/stat 的 starttime（开机后的时钟滴答，CLK_TCK=100），
+     *  换算成 elapsedRealtime 轴的启动时刻（毫秒）。comm 不是 "Ayu-go"（PID
+     *  被别的进程复用了）或读不到/解析失败时返回 -1。
+     *  算式：启动时刻 = starttime * 1000 / 100 = starttime * 10（毫秒）；
+     *  运行时长 = elapsedRealtime() - 启动时刻。 */
+    private static long readDaemonStartMs(int pid) {
+        String stat = DaemonManager.runSu("cat /proc/" + pid + "/stat", 5);
+        if (stat == null) return -1;
+        int open = stat.indexOf('(');
+        int close = stat.lastIndexOf(')');
+        if (open < 0 || close <= open) return -1;
+        String comm = stat.substring(open + 1, close);
+        if (!comm.contains("Ayu-go")) return -1; // PID 复用：不是守护进程
+        // ')' 之后是 stat 第 3 个字段起，第 22 字段 starttime 是其后第 20 个。
+        String[] f = stat.substring(close + 1).trim().split("\\s+");
+        if (f.length < 20) return -1;
+        long ticks;
+        try {
+            ticks = Long.parseLong(f[19]);
+        } catch (Exception e) {
+            return -1;
+        }
+        if (ticks < 0) return -1;
+        return ticks * 10; // CLK_TCK=100：1 滴答 = 10 毫秒
     }
 
     /** 1.0.102：取路径最后一个 / 后面的一段当文件名；没有 / 就原样返回；空返回“—”。 */
@@ -542,7 +759,8 @@ public class MainActivity extends Activity {
     private void onMainScroll(int scrollY, int oldScrollY) {
         // 1.0.131：拖拽中程序触发的 auto-scroll 不动 FAB（方向状态也不改）。
         if (svcDragging) return;
-        if (currentTab == 2) {
+        if (currentTab == 0 || currentTab == 3) {
+            // 1.0.138：主页和设置页本来就不显示 FAB，滚动回调里直接跳过。
             updateFabVisibility();
             return;
         }
@@ -564,7 +782,8 @@ public class MainActivity extends Activity {
      *  立即置 GONE 并把位移/透明度复位，withEndAction 那套收尾逻辑随之删掉。 */
     private void updateFabVisibility() {
         if (fabAdd == null) return;
-        boolean want = currentTab != 2
+        // 1.0.138：FAB 只在服务页（1）和任务页（2）显示，主页（0）和设置页（3）隐藏。
+        boolean want = (currentTab == 1 || currentTab == 2)
                 && (statusBar == null || statusBar.getVisibility() != View.VISIBLE)
                 && !fabScrollHidden;
         if (want == fabShown) return;
@@ -633,7 +852,6 @@ public class MainActivity extends Activity {
                     rootDir = parsed.root;
                     prefs().edit().putString("root_dir", rootDir)
                             .putString("effective_root", parsed.root).apply();
-                    if (!etRootDir.hasFocus()) etRootDir.setText(rootDir);
                     applyReport(parsed);
                     // 用户在连接过程中拨了关：applyReport 里已经显示了“已退出”状态条，别盖掉它。
                     if (daemonWanted) hideStatus();
@@ -817,12 +1035,35 @@ public class MainActivity extends Activity {
         report = rep;
         int running = 0;
         for (Models.Svc s : rep.services) if (s.running) running++;
-        pillRunningValue.setText(String.valueOf(running));
-        pillStoppedValue.setText(String.valueOf(rep.services.size() - running));
-        // 1.0.72：圆环蓝弧 = 运行数/总数。
-        statusRingFraction = rep.services.isEmpty() ? 0f : (float) running / rep.services.size();
-        // 用户正在输入监督间隔时不回填，不然刚输的数字会被定时刷新重置
-        if (!etInterval.hasFocus()) etInterval.setText(String.valueOf(rep.checkSec));
+        int stopped = rep.services.size() - running;
+        // 1.0.138：主页信息卡——服务行、定时任务行（已启用数，1.0.135 的产品定义：
+        // 数 t.enabled，文案仍是“定时任务 X 个在运行”，绝不改回只数正在执行的）、
+        // 运行时长行、内存行。1.0.143：服务行副文只写运行数，未运行数改走右侧橙色药丸
+        // （M>0 才显示）。renderReport 也是缓存渲染（1.0.132）的入口，改一处两边一致。
+        if (homeSvcValue != null) {
+            homeSvcValue.setText(running + " 个在运行");
+        }
+        if (homeSvcStoppedPill != null) {
+            homeSvcStoppedPill.setText(stopped + " 未运行");
+            homeSvcStoppedPill.setVisibility(stopped > 0 ? View.VISIBLE : View.GONE);
+        }
+        int enabledTasks = 0;
+        for (Models.Task t : rep.tasks) if (t.enabled) enabledTasks++;
+        if (homeTaskValue != null) {
+            homeTaskValue.setText("定时任务 " + enabledTasks + " 个在运行");
+        }
+        // 1.0.139：运行时长按守护进程进程的真实启动时间算（见 updateHomeUptime），
+        // 不再用开机时长减 60 秒估；手动重启后 PID 变了会重读，从 0 重新计。
+        updateHomeUptime(rep.daemonPid);
+        if (homeMemValue != null) {
+            homeMemValue.setText(Models.fmtMem(rep.daemonMemKb));
+        }
+        // 1.0.138：服务页筛选 pill 带实时数量（默认运行中；严格二态，1.0.114 起）。
+        if (filterRunning != null) filterRunning.setText("运行中 " + running);
+        if (filterStopped != null) filterStopped.setText("未运行 " + stopped);
+        // 监督间隔行回填（用户正在弹窗里输入时不回填，不然刚输的数字会被定时刷新重置——
+        // 弹窗是局部 EditText，这里只改行上的摘要文字，弹窗里的输入框不受影响）。
+        setSettingsInterval(rep.checkSec);
         lastConfigPath = rep.configPath;
         if (!daemonWanted) {
             // 用户在连接过程中就把开关拨到关了：界面显示“已退出”，开关保持关；
@@ -833,22 +1074,18 @@ public class MainActivity extends Activity {
             showStatus("守护进程已退出，打开设置页的守护进程开关可以重新拉起。", false);
         } else {
             // J9-P2-9：守护进程的 alarm_dead 健康信号——告警循环死了要看得见：
-            // 每次报告都记一条日志，设置页守护进程徽标上也标出来（见 setSettingsDaemon）。
+            // 每次报告都记一条日志，设置页守护进程摘要上也标出来（见 setSettingsDaemon）。
             alarmDead = rep.alarmDead;
             if (alarmDead) Log.w(TAG, "alarm_dead=true：守护进程告警循环已死，定时唤醒可能不触发");
-            // 1.0.122：副标题两行带图标（B2 预览）——第一行 PID / 内存值，第二行在运行的定时任务数；
-            // 1.0.123：第一行去掉“内存”二字（内存条图标已表意），真机上原先“内存 9.6 MB”会换行、MB 掉到第二行。
-            // 旧前缀文案已删。读不到 PID（老守护进程还没替换）时只隐藏第一行，不显示 0。
             setKsuStatus(1, "");
-            // 产品定义（用户 2026-12-03 定）：“在运行”=开着的定时任务，不是正在执行
-            // 的那一秒。数 t.enabled，不数 t.running——凌晨没任务在执行时也应显示
-            // 开着的任务数，而不是 0。以后审查不要再把它“修”回只数正在执行的。
-            int runningTasks = 0;
-            for (Models.Task t : rep.tasks) if (t.enabled) runningTasks++;
-            if (ksuStatusPid != null) ksuStatusPid.setText("PID " + rep.daemonPid);
-            if (ksuStatusMem != null) ksuStatusMem.setText(Models.fmtMem(rep.daemonMemKb));
-            if (ksuStatusTasks != null) ksuStatusTasks.setText("定时任务 " + runningTasks + " 个在运行");
-            if (ksuStatusRow1 != null) ksuStatusRow1.setVisibility(rep.daemonPid > 0 ? View.VISIBLE : View.GONE);
+            // 状态卡版本行 + PID 行（只在守护进程在跑时显示；读不到 PID 时只隐藏 PID 行）。
+            if (homeStatusVersion != null) {
+                homeStatusVersion.setText("版本 " + DaemonManager.VERSION);
+            }
+            if (homeStatusPid != null) {
+                homeStatusPid.setText("PID " + rep.daemonPid);
+                homeStatusPid.setVisibility(rep.daemonPid > 0 ? View.VISIBLE : View.GONE);
+            }
             setDaemonSwitch(true);
             setSettingsDaemon(true, rep.root, rep.configPath);
         }
@@ -1871,22 +2108,54 @@ public class MainActivity extends Activity {
         d.show();
     }
 
-    private void probeDir() {
+    /** 1.0.138：管理目录弹窗（Miuix 的做法：行 + 弹窗，输入框不再摆在页上）。
+     *  1.0.144：原“配置目录”行已合并进管理目录行，弹窗标题跟着改成“管理目录”。
+     *  输入框预填当前目录；“自动探测”把探测到的旧目录填进输入框（不关弹窗）；
+     *  “切换到这个目录”走 saveDir（校验 + 新建确认 + 切换，全是旧逻辑）。 */
+    private void showDirDialog() {
+        final EditText et = new EditText(this);
+        et.setText(rootDir.isEmpty() ? DaemonManager.FIXED_ROOT : rootDir);
+        et.setSingleLine(true);
+        et.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        et.setLayoutParams(new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
+        android.widget.FrameLayout container = new android.widget.FrameLayout(this);
+        int pad = dp(20);
+        container.setPadding(pad, dp(8), pad, 0);
+        container.addView(et);
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("管理目录")
+                .setView(container)
+                .setPositiveButton("切换到这个目录", (dlg, w) -> saveDir(et.getText().toString().trim()))
+                .setNeutralButton("自动探测", null)
+                .setNegativeButton("取消", null)
+                .create();
+        UiHelper.blurBehind(this, d);
+        if (d.getWindow() != null) d.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
+        d.show();
+        // 自动探测：中性按钮默认点一下就关弹窗，要自己接管点击——探测到就填进输入框，不关弹窗。
+        android.widget.Button neutral = d.getButton(AlertDialog.BUTTON_NEUTRAL);
+        if (neutral != null) neutral.setOnClickListener(v -> probeDir(et));
+    }
+
+    /** 自动探测旧的配置目录，填进给定的输入框（1.0.138：弹窗版 probeDir）。 */
+    private void probeDir(final EditText et) {
         new Thread(() -> {
             String found = DaemonManager.probeRoot(this);
             UiHelper.runOnUiSafe(this, () -> {
                 if (found == null || found.isEmpty()) {
-                    toast("没找到旧的配置目录，请手动填");
+                    toast("没找到旧的管理目录，请手动填");
                 } else {
-                    etRootDir.setText(found);
+                    et.setText(found);
                     toast("已填入：" + found);
                 }
             });
         }).start();
     }
 
-    private void saveDir() {
-        String dir = etRootDir.getText().toString().trim();
+    private void saveDir(String dir) {
         if (dir.isEmpty() || !dir.startsWith("/")) {
             toast("请填写绝对目录，比如 /data/local/tmp/My files");
             return;
@@ -1907,7 +2176,7 @@ public class MainActivity extends Activity {
         int depth = 0;
         for (String part : norm.split("/")) if (!part.isEmpty()) depth++;
         if (depth < 2) {
-            toast("配置目录至少要两级，比如 /data/local/tmp/Ayu-go-app");
+            toast("管理目录至少要两级，比如 /data/local/tmp/Ayu-go-app");
             return;
         }
         if (norm.equals(DaemonManager.stripSlash(rootDir))) {
@@ -2312,12 +2581,502 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void saveInterval() {
-        String v = etInterval.getText().toString().trim();
+    /** 1.0.138：监督间隔弹窗（Miuix 的做法：箭头行 + 弹窗，数字输入框不再摆在页上）。
+     *  输入框预填当前间隔（报告里的 checkSec，没连上时用存下的值）；“保存”走 saveInterval。 */
+    private void showIntervalDialog() {
+        final EditText et = new EditText(this);
+        // 没连上守护进程时不知道当前间隔，留空不瞎填（默认 60 秒也不是 300，
+        // 预填一个错数比留空更坏）；连上了就预填报告里的 checkSec。
+        et.setText(report != null ? String.valueOf(report.checkSec) : "");
+        et.setHint("10–3600");
+        et.setSingleLine(true);
+        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        et.setLayoutParams(new android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
+        android.widget.FrameLayout container = new android.widget.FrameLayout(this);
+        int pad = dp(20);
+        container.setPadding(pad, dp(8), pad, 0);
+        container.addView(et);
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("监督间隔（秒）")
+                .setView(container)
+                .setPositiveButton("保存", (dlg, w) -> saveInterval(et.getText().toString().trim()))
+                .setNegativeButton("取消", null)
+                .create();
+        UiHelper.blurBehind(this, d);
+        if (d.getWindow() != null) d.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
+        d.show();
+    }
+
+    /** 监督间隔保存（1.0.138：弹窗版 saveInterval，校验与命令不变：10–3600 秒）。 */
+    private void saveInterval(String v) {
         int n;
         try { n = Integer.parseInt(v); } catch (Exception e) { toast("请输入数字"); return; }
         if (n < 10 || n > 3600) { toast("间隔只能是 10-3600 秒"); return; }
         runCmd("sched.check", String.valueOf(n));
+    }
+
+    // ============ 1.0.144：三行新功能（日志自动清理 / 检查更新 / 配置备份与恢复） ============
+
+    /** 日志自动清理弹窗：开关 + 自定义天数（无说明句、无预设，见预览最终版）。
+     *  开关与天数预填报告里的当前设定；没连上守护进程时按守护进程默认（开、30 天）填。
+     *  保存走 logs.cleanup.set；“立即清理一次”走 logs.cleanup，不看开关。 */
+    private void showLogCleanupDialog() {
+        android.widget.LinearLayout layout = new android.widget.LinearLayout(this);
+        layout.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = dp(20);
+        layout.setPadding(pad, dp(8), pad, 0);
+        // 开关行。
+        android.widget.LinearLayout swRow = new android.widget.LinearLayout(this);
+        swRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        swRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        android.widget.TextView swLabel = new android.widget.TextView(this);
+        swLabel.setText("自动清理");
+        swLabel.setTextSize(15);
+        swLabel.setTextColor(getColor(R.color.text_primary));
+        swRow.addView(swLabel, new android.widget.LinearLayout.LayoutParams(0,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        final android.widget.Switch sw = new android.widget.Switch(this);
+        sw.setThumbResource(R.drawable.switch_thumb);
+        sw.setTrackResource(R.drawable.switch_track);
+        sw.setSplitTrack(false);
+        sw.setChecked(report != null ? report.logCleanupEnabled : true);
+        // 1.0.74 同款：软件层 + 拨动后拇指定位，免得硬件层残帧拖影。
+        sw.setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null);
+        sw.jumpDrawablesToCurrentState();
+        swRow.addView(sw);
+        layout.addView(swRow);
+        // 自定义天数行。
+        android.widget.TextView daysLabel = new android.widget.TextView(this);
+        daysLabel.setText("自定义天数");
+        daysLabel.setTextSize(15);
+        daysLabel.setTextColor(getColor(R.color.text_primary));
+        android.widget.LinearLayout.LayoutParams daysLabelLp =
+                new android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        daysLabelLp.topMargin = dp(16);
+        layout.addView(daysLabel, daysLabelLp);
+        final EditText et = new EditText(this);
+        et.setText(report != null ? String.valueOf(report.logCleanupDays) : "30");
+        et.setHint("1–365");
+        et.setSingleLine(true);
+        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        layout.addView(et);
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("日志自动清理")
+                .setView(layout)
+                .setPositiveButton("保存", (dlg, w) -> saveLogCleanup(sw.isChecked(), et.getText().toString().trim()))
+                .setNeutralButton("立即清理一次", null)
+                .setNegativeButton("取消", null)
+                .create();
+        UiHelper.blurBehind(this, d);
+        if (d.getWindow() != null) d.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
+        d.show();
+        // “立即清理一次”是中性按钮，默认点一下就关弹窗，要自己接管点击——
+        // 清完只弹“已清理”，不关弹窗（用户可能还要改天数保存）。
+        android.widget.Button neutral = d.getButton(AlertDialog.BUTTON_NEUTRAL);
+        if (neutral != null) neutral.setOnClickListener(v -> cleanupLogsNow());
+    }
+
+    /** 日志清理设定保存（校验 1–365 天；守护进程侧同款校验，App 先拦一次）。 */
+    private void saveLogCleanup(boolean enabled, String v) {
+        int n;
+        try { n = Integer.parseInt(v); } catch (Exception e) { toast("请输入天数"); return; }
+        if (n < 1 || n > 365) { toast("天数只能是 1-365 天"); return; }
+        DaemonClient c = client;
+        if (c == null) { toast("守护进程还没连上"); return; }
+        new Thread(() -> {
+            try {
+                org.json.JSONObject data = new org.json.JSONObject();
+                data.put("enabled", enabled);
+                data.put("days", n);
+                c.cmdData("logs.cleanup.set", data);
+                UiHelper.runOnUiSafe(this, () -> {
+                    toast("已保存");
+                    refreshReport(false);
+                });
+            } catch (Exception e) {
+                UiHelper.runOnUiSafe(this, () -> toast("失败：" + e.getMessage()));
+            }
+        }).start();
+    }
+
+    /** 立即清理一次：不看开关，按守护进程返回的结果弹真实提示。
+     *  1.0.145：原来不管返回什么都弹“已清理”，删 0 个时跟失败没区别、看着像没效果；
+     *  现在删掉或截断了文件就报个数，一个都没动就明说“没有可清理的日志”。 */
+    private void cleanupLogsNow() {
+        DaemonClient c = client;
+        if (c == null) { toast("守护进程还没连上"); return; }
+        new Thread(() -> {
+            try {
+                org.json.JSONObject resp = c.cmdFull("logs.cleanup", null);
+                org.json.JSONObject data = resp.optJSONObject("data");
+                int n = 0;
+                if (data != null) n = data.optInt("deleted", 0) + data.optInt("truncated", 0);
+                final String msg = n > 0 ? "已清理 " + n + " 个文件" : "没有可清理的日志";
+                UiHelper.runOnUiSafe(this, () -> {
+                    toast(msg);
+                    refreshReport(false);
+                });
+            } catch (Exception e) {
+                UiHelper.runOnUiSafe(this, () -> toast("失败：" + e.getMessage()));
+            }
+        }).start();
+    }
+
+    /** 检查更新弹窗：先显示“正在检查…”，后台查 GitHub 最新 Release 再换文案。
+     *  有新版才出现 [查看]（外部浏览器打开 release 页）；失败只提示，不留白。 */
+    private void showCheckUpdateDialog() {
+        android.widget.LinearLayout layout = new android.widget.LinearLayout(this);
+        layout.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = dp(20);
+        layout.setPadding(pad, dp(12), pad, dp(4));
+        final android.widget.TextView tv = new android.widget.TextView(this);
+        tv.setText("正在检查…");
+        tv.setTextSize(15);
+        tv.setTextColor(getColor(R.color.text_primary));
+        layout.addView(tv);
+        final android.widget.Button viewBtn = chipButton("查看", null);
+        viewBtn.setVisibility(android.view.View.GONE);
+        android.widget.LinearLayout.LayoutParams btnLp =
+                new android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                        dp(48));
+        btnLp.topMargin = dp(12);
+        viewBtn.setLayoutParams(btnLp);
+        layout.addView(viewBtn);
+        final AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("检查更新")
+                .setView(layout)
+                .setNegativeButton("关闭", null)
+                .create();
+        UiHelper.blurBehind(this, d);
+        if (d.getWindow() != null) d.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
+        d.show();
+        new Thread(() -> {
+            String result = null;
+            String url = null;
+            String err = null;
+            try {
+                org.json.JSONObject latest = fetchLatestRelease();
+                String tag = latest.optString("tag_name", "").trim();
+                if (tag.startsWith("v") || tag.startsWith("V")) tag = tag.substring(1);
+                String cur = currentAppVersion();
+                if (tag.isEmpty() || cur.isEmpty()) {
+                    err = "没读到版本号";
+                } else if (isNewerVersion(tag, cur)) {
+                    result = "发现新版本 " + tag;
+                    url = latest.optString("html_url", "");
+                } else {
+                    // 远端版本反而旧（比如装了测试版）：按已是最新处理，别误导用户降级。
+                    result = "已是最新版本 " + cur;
+                }
+            } catch (Exception e) {
+                err = e.getMessage();
+            }
+            final String fResult = result;
+            final String fUrl = url;
+            final String fErr = err;
+            UiHelper.runOnUiSafe(this, () -> {
+                if (!d.isShowing()) return;
+                if (fErr != null) {
+                    tv.setText("检查失败，请检查网络");
+                } else {
+                    tv.setText(fResult);
+                    if (fUrl != null && !fUrl.isEmpty()) {
+                        viewBtn.setVisibility(android.view.View.VISIBLE);
+                        viewBtn.setOnClickListener(v -> {
+                            d.dismiss();
+                            openExternal(fUrl);
+                        });
+                    }
+                }
+            });
+        }).start();
+    }
+
+    /** 查 GitHub 最新 Release（api.github.com，INTERNET 权限早已声明）。
+     *  必须带 User-Agent，否则 GitHub 直接 403。 */
+    private org.json.JSONObject fetchLatestRelease() throws Exception {
+        java.net.URL url = new java.net.URL("https://api.github.com/repos/110789/Ayu-go/releases/latest");
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) url.openConnection();
+        c.setConnectTimeout(10000);
+        c.setReadTimeout(15000);
+        c.setRequestMethod("GET");
+        c.setRequestProperty("Accept", "application/vnd.github+json");
+        c.setRequestProperty("User-Agent", "Ayu-go");
+        int code = c.getResponseCode();
+        if (code != 200) throw new Exception("GitHub 返回 " + code);
+        java.io.InputStream in = c.getInputStream();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        in.close();
+        return new org.json.JSONObject(out.toString("UTF-8"));
+    }
+
+    private String currentAppVersion() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 版本号比较：tag 是否比 cur 新（点分数字逐段比；后缀如 -beta 先去掉；段数不同按 0 补齐）。 */
+    private static boolean isNewerVersion(String tag, String cur) {
+        String[] a = tag.split("-")[0].split("\\.");
+        String[] b = cur.split("-")[0].split("\\.");
+        int n = Math.max(a.length, b.length);
+        for (int i = 0; i < n; i++) {
+            int x = i < a.length ? parseVersionPart(a[i]) : 0;
+            int y = i < b.length ? parseVersionPart(b[i]) : 0;
+            if (x != y) return x > y;
+        }
+        return false;
+    }
+
+    private static int parseVersionPart(String s) {
+        try { return Integer.parseInt(s); } catch (Exception e) { return 0; }
+    }
+
+    private void openExternal(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+        } catch (Exception e) {
+            toast("打不开浏览器：" + e.getMessage());
+        }
+    }
+
+    /** 配置备份与恢复弹窗：立即备份按钮 + 备份列表（每份：文件名 + 时间，
+     *  [恢复这份] / [删除]）。恢复与删除都要确认弹窗；恢复确认写明会覆盖当前配置。
+     *  打开时先读备份列表（config.backups），列表为空显示“暂无备份”。 */
+    private void showBackupDialog() {
+        android.widget.LinearLayout layout = new android.widget.LinearLayout(this);
+        layout.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = dp(20);
+        layout.setPadding(pad, dp(8), pad, dp(4));
+        android.widget.Button backupBtn = chipButton("立即备份", v -> doConfigBackup());
+        android.widget.LinearLayout.LayoutParams btnLp =
+                new android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        backupBtn.setLayoutParams(btnLp);
+        layout.addView(backupBtn);
+        final android.widget.LinearLayout listContainer = new android.widget.LinearLayout(this);
+        listContainer.setOrientation(android.widget.LinearLayout.VERTICAL);
+        android.widget.LinearLayout.LayoutParams listLp =
+                new android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        listLp.topMargin = dp(12);
+        layout.addView(listContainer, listLp);
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("配置备份与恢复")
+                .setView(layout)
+                .setNegativeButton("关闭", null)
+                .create();
+        UiHelper.blurBehind(this, d);
+        if (d.getWindow() != null) d.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
+        // 1.0.145：dismiss 监听只能留一个——这里同时做两件事（置空容器 + 清模糊）。
+        // blurBehind 靠 setOnDismissListener 清 RenderEffect，二次调用会覆盖它，
+        // 关弹窗后模糊不清、整页一直糊着（1.0.144 真机反馈）。
+        d.setOnDismissListener(dlg -> {
+            backupListContainer = null;
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                getWindow().getDecorView().setRenderEffect(null);
+            }
+        });
+        d.show();
+        // 备份列表由对话框自己刷新：备份/恢复/删除后都重读一遍。
+        backupListContainer = listContainer;
+        loadBackups();
+    }
+
+    // 备份弹窗里的列表容器（弹窗关掉就置空，免得后台线程往已关的弹窗里写）。
+    private android.widget.LinearLayout backupListContainer;
+
+    /** 读备份列表并画进弹窗（后台读，主线程画）。 */
+    private void loadBackups() {
+        final android.widget.LinearLayout container = backupListContainer;
+        if (container == null) return;
+        DaemonClient c = client;
+        if (c == null) {
+            renderBackupList(container, null, "守护进程还没连上");
+            return;
+        }
+        renderBackupList(container, null, "正在读取…");
+        new Thread(() -> {
+            try {
+                org.json.JSONObject resp = c.cmdFull("config.backups", null);
+                org.json.JSONArray arr = resp.optJSONArray("data");
+                java.util.List<org.json.JSONObject> list = new java.util.ArrayList<>();
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        org.json.JSONObject o = arr.optJSONObject(i);
+                        if (o != null) list.add(o);
+                    }
+                }
+                UiHelper.runOnUiSafe(this, () -> renderBackupList(backupListContainer, list, null));
+            } catch (Exception e) {
+                UiHelper.runOnUiSafe(this, () -> renderBackupList(backupListContainer, null, "读取失败"));
+            }
+        }).start();
+    }
+
+    /** 把备份列表画进弹窗容器：空列表显示“暂无备份”；每份一行（文件名 + 时间，
+     *  [恢复这份] / [删除]）。container 为空（弹窗已关）时什么都不做。 */
+    private void renderBackupList(android.widget.LinearLayout container,
+            java.util.List<org.json.JSONObject> list, String status) {
+        if (container == null) return;
+        container.removeAllViews();
+        if (status != null) {
+            android.widget.TextView tv = new android.widget.TextView(this);
+            tv.setText(status);
+            tv.setTextSize(13);
+            tv.setTextColor(getColor(R.color.text_secondary));
+            container.addView(tv);
+            return;
+        }
+        if (list == null || list.isEmpty()) {
+            android.widget.TextView tv = new android.widget.TextView(this);
+            tv.setText("暂无备份");
+            tv.setTextSize(13);
+            tv.setTextColor(getColor(R.color.text_secondary));
+            container.addView(tv);
+            return;
+        }
+        for (org.json.JSONObject o : list) {
+            final String name = o.optString("name", "");
+            long time = o.optLong("time", 0);
+            android.widget.LinearLayout row = new android.widget.LinearLayout(this);
+            row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            android.widget.LinearLayout.LayoutParams rowLp =
+                    new android.widget.LinearLayout.LayoutParams(
+                            android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                            android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+            rowLp.topMargin = dp(8);
+            row.setLayoutParams(rowLp);
+            android.widget.LinearLayout info = new android.widget.LinearLayout(this);
+            info.setOrientation(android.widget.LinearLayout.VERTICAL);
+            info.setLayoutParams(new android.widget.LinearLayout.LayoutParams(0,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            android.widget.TextView nameTv = new android.widget.TextView(this);
+            nameTv.setText(name);
+            nameTv.setTextSize(13);
+            nameTv.setTypeface(android.graphics.Typeface.MONOSPACE);
+            nameTv.setTextColor(getColor(R.color.text_primary));
+            nameTv.setSingleLine(true);
+            nameTv.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            info.addView(nameTv);
+            android.widget.TextView timeTv = new android.widget.TextView(this);
+            timeTv.setText(Models.fmtTime(time));
+            timeTv.setTextSize(12);
+            timeTv.setTextColor(getColor(R.color.text_secondary));
+            info.addView(timeTv);
+            row.addView(info);
+            row.addView(chipButton("恢复这份", v -> confirmRestoreBackup(name)));
+            row.addView(chipButton("删除", v -> confirmDeleteBackup(name)));
+            container.addView(row);
+        }
+    }
+
+    /** 弹窗里用的小按钮（bg_chip 底，48dp 高，复用 smallButton 的样式，不另造）。 */
+    private Button chipButton(String text, View.OnClickListener onClick) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(12);
+        b.setSingleLine(true);
+        b.setTextColor(getColor(R.color.text_primary));
+        b.setBackgroundResource(R.drawable.bg_chip);
+        b.setStateListAnimator(null);
+        b.setElevation(0f);
+        b.setPadding(dp(10), 0, dp(10), 0);
+        android.widget.LinearLayout.LayoutParams lp =
+                new android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, dp(48));
+        lp.setMargins(dp(6), 0, 0, 0);
+        b.setLayoutParams(lp);
+        if (onClick != null) b.setOnClickListener(onClick);
+        return b;
+    }
+
+    /** 立即备份一份当前配置，完了重读列表。 */
+    private void doConfigBackup() {
+        DaemonClient c = client;
+        if (c == null) { toast("守护进程还没连上"); return; }
+        new Thread(() -> {
+            try {
+                c.cmd("config.backup");
+                UiHelper.runOnUiSafe(this, () -> {
+                    toast("已备份");
+                    loadBackups();
+                });
+            } catch (Exception e) {
+                UiHelper.runOnUiSafe(this, () -> toast("失败：" + e.getMessage()));
+            }
+        }).start();
+    }
+
+    /** 恢复确认：写明会覆盖当前配置。恢复完重读列表 + 刷新报告（配置可能变了）。 */
+    private void confirmRestoreBackup(String name) {
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setMessage("恢复这份备份会覆盖当前配置，确定恢复吗？")
+                .setPositiveButton("恢复", (dlg, w) -> doRestoreBackup(name))
+                .setNegativeButton("取消", null)
+                .create();
+        // 1.0.146：嵌在备份弹窗里开的确认框，不再单独调 blurBehind——
+        // 父弹窗已经把背后模糊了；这里再设的话，确认框一关就把父弹窗的
+        // 模糊也清掉（1.0.144 备份弹窗糊住的反向问题）。
+        if (d.getWindow() != null) d.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
+        d.show();
+    }
+
+    private void doRestoreBackup(String name) {
+        DaemonClient c = client;
+        if (c == null) { toast("守护进程还没连上"); return; }
+        new Thread(() -> {
+            try {
+                c.cmd("config.restore", name);
+                UiHelper.runOnUiSafe(this, () -> {
+                    toast("已恢复配置");
+                    loadBackups();
+                    refreshReport(false);
+                });
+            } catch (Exception e) {
+                UiHelper.runOnUiSafe(this, () -> toast("失败：" + e.getMessage()));
+            }
+        }).start();
+    }
+
+    private void confirmDeleteBackup(String name) {
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setMessage("确定删除这份备份吗？")
+                .setPositiveButton("删除", (dlg, w) -> doDeleteBackup(name))
+                .setNegativeButton("取消", null)
+                .create();
+        // 1.0.146：同 confirmRestoreBackup，嵌套确认框不单独 blurBehind。
+        if (d.getWindow() != null) d.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
+        d.show();
+    }
+
+    private void doDeleteBackup(String name) {
+        DaemonClient c = client;
+        if (c == null) { toast("守护进程还没连上"); return; }
+        new Thread(() -> {
+            try {
+                c.cmd("config.backup.del", name);
+                UiHelper.runOnUiSafe(this, () -> {
+                    toast("已删除备份");
+                    loadBackups();
+                });
+            } catch (Exception e) {
+                UiHelper.runOnUiSafe(this, () -> toast("失败：" + e.getMessage()));
+            }
+        }).start();
     }
 
 

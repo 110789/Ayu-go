@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 设置页“配置备份与恢复”行：存档盒 + 向上箭头（1.0.144 起）。
+     描边风格与其它行图标一致：盒身 + 顶盖 + 盒内上箭头（备份存一份、恢复拿回来），
+     strokeWidth 1.8、round 端点。颜色由装它的 ImageView 的
+     android:tint="@color/text_muted" 给，跟随浅色/深色。24x24 正方形 viewport；
+     装它的 ImageView 用 fitCenter，绝不拉伸。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M9 8V5c0-0.6 0.4-1 1-1h4c0.6 0 1 0.4 1 1v3 M4 10c0-1.1 0.9-2 2-2h12c1.1 0 2 0.9 2 2v8c0 1.1-0.9 2-2 2H6c-1.1 0-2-0.9-2-2z M12 17v-4 M9.5 15.5L12 13l2.5 2.5" />
+</vector>

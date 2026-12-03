@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 设置页“配置”行：大括号 {}（1.0.142 起，替代文档图标 ic_svc_doc）。
+     ayu.json 是 JSON 文件，大括号一看就是配置文件；文档图标是长方形，
+     用户觉得不协调。只描边不填充：strokeColor 写 #000000，颜色由装它的
+     ImageView 的 android:tint="@color/text_muted" 给（和其它行图标同一资源、
+     跟随浅色/深色）；strokeWidth 1.8 与其它线形图标一致，round 端点/连接。
+     不要设 fillColor。24x24 正方形 viewport；装它的 ImageView 用 fitCenter，
+     绝不拉伸。注意：ic_svc_doc 本身不动，服务图标选择器（SvcIcon.java 的
+     "doc" 映射）继续用它；只有设置页这一行换成大括号。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M10 4 C8 4 7 5 7 7 L7 9 C7 10.5 6 11.5 4.5 12 C6 12.5 7 13.5 7 15 L7 17 C7 19 8 20 10 20 M14 4 C16 4 17 5 17 7 L17 9 C17 10.5 18 11.5 19.5 12 C18 12.5 17 13.5 17 15 L17 17 C17 19 16 20 14 20" />
+</vector>

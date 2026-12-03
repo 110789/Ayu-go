@@ -63,6 +63,10 @@
     <color name="switch_off">#40ffffff</color>
     <color name="switch_on">#30d158</color>
     <color name="status_off_fill">#1fffffff</color>
+    <!-- 1.0.138：磨砂绿状态卡·深色版：半透明深绿 tint；绿勾圆圈同色。 -->
+    <color name="status_green_fill">#cc1a3825</color>
+    <color name="check_green">#36d167</color>
+    <color name="check_green_track">#1e4d33</color>
     <!-- 顶栏新设计（1.0.72 起，按用户发的图）：圆环 + 两个小卡片 + 波纹线 -->
     <color name="ring_track">#2c3a52</color>
     <color name="ring_arc">#5c9bff</color>
@@ -77,6 +81,8 @@
     <color name="pill_border">#3a3a3f</color>
     <color name="pill_selected_fill">#1a2b4d</color>
     <color name="pill_red_fill">#3d2226</color>
+    <color name="pill_warn_bg">#3a2a12</color>
+    <color name="pill_warn_text">#fbbf24</color>
     <color name="waves">#333338</color>
     <!-- 服务图标（1.0.74 起）：六组主色，图标名按组取 tint + bg -->
     <color name="dot_running">#34d399</color>

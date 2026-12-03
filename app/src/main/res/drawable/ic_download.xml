@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 设置页“检查更新”行：下载箭头（1.0.144 起）。描边风格与其它行图标一致：
+     向下箭头 + 底线，strokeWidth 1.8、round 端点。颜色由装它的 ImageView 的
+     android:tint="@color/text_muted" 给，跟随浅色/深色。24x24 正方形 viewport；
+     装它的 ImageView 用 fitCenter，绝不拉伸。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M12 4v10 M7 10l5 5 5-5 M5 20h14" />
+</vector>

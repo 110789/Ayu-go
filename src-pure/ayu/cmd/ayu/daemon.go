@@ -59,6 +59,9 @@ type stateFile struct {
 	// Exits 是上次退出原因（服务 ID → 时间+原因），与 Alerts 同款
 	// 持久化：守护进程每次升级都重启，崩溃原因不能跟着丢（G-P2-4）。
 	Exits map[string]string `json:"exits,omitempty"`
+	// LastLogCleanupUnix 是上次日志自动清理的时间（秒，1.0.144 起）：
+	// 每天最多清一次，守护进程重启后靠它接着算，不重复清。
+	LastLogCleanupUnix int64 `json:"last_log_cleanup_unix,omitempty"`
 }
 
 type restartInfo struct {
@@ -78,9 +81,13 @@ type Daemon struct {
 	// 再拿其他三把锁。saveState 先拿 stMu 再拿 mu；cmdSetStorage
 	// 提交时三把锁只做改名 + 指针切换，Marshal 与写盘都在持锁前
 	// 预写好临时文件，免得一次迁移冻住全部 IPC。
+	// cleanupMu 只在日志清理里拿（cleanupLogs 内部再拿 logMu 做截断），
+	// 顺序在 logMu 之前（cleanupMu → logMu），其余代码绝不拿它；
+	// mu 与 cleanupMu 从不同时持有（maybeCleanupLogs 先后拿，不嵌套）。
 	mu          sync.Mutex
 	stMu        sync.Mutex
 	opMu        sync.Mutex
+	cleanupMu   sync.Mutex // 串行化日志清理（定时 + 手动立即清理互斥）
 	cfg         Config
 	procs       map[string]procInfo
 	children    map[string]procInfo
@@ -113,6 +120,7 @@ type Daemon struct {
 	eventsErr     string // 上一次进程退出监听失败的报错；只在变化时记日志
 	alarmErrLast  string // 上一次唤醒闹钟布防失败的报错；只在变化时记日志
 	alarmDead     bool   // 唤醒闹钟已死（loop 连续 5 次失败退出，或创建/重建失败）；report() 暴露（A7-P2-29）
+	lastLogCleanupUnix int64 // 上次日志自动清理时间（秒，1.0.144 起；mu 保护，state 持久化）
 
 	// Test seams for the boot sequence; nil/zero in production.
 	bootStartFn   func(id string) (string, error)
@@ -231,6 +239,17 @@ func (d *Daemon) clampConfigRanges(c *Config) {
 		d.lg.Printf("配置后台检查间隔 %d 超出 10-3600 秒，按默认 60 秒处理", c.CheckSec)
 		c.CheckSec = 60
 	}
+	// 日志自动清理（1.0.144）：旧配置没有这两个字段时默认开启、保留 30 天。
+	// Days==0 意味着“从没配过”，此时 Enabled 也一并按默认开启处理
+	// （bool 零值 false 是“没写”不是“关掉”）；Days 已配但超限只钳天数，
+	// 不动开关——App 保存时两个字段一起写，手改配置只写天数也不会被误关。
+	if c.LogCleanupDays == 0 {
+		c.LogCleanupDays = 30
+		c.LogCleanupEnabled = true
+	} else if c.LogCleanupDays < 1 || c.LogCleanupDays > 365 {
+		d.lg.Printf("日志清理保留天数 %d 超出 1-365 天，按默认 30 天处理", c.LogCleanupDays)
+		c.LogCleanupDays = 30
+	}
 	for i := range c.Services {
 		s := &c.Services[i]
 		if s.MaxRestarts < -1 || s.MaxRestarts > 1000 {
@@ -332,13 +351,14 @@ func (d *Daemon) snapshot() Config {
 // currentStateFile 从内存状态拼一份 stateFile。调用方须已持有 d.mu。
 func (d *Daemon) currentStateFile() stateFile {
 	st := stateFile{
-		BootID:   systemBootID(),
-		Procs:    map[string]procInfo{},
-		Tasks:    map[string]TaskState{},
-		Desired:  map[string]bool{},
-		Restarts: map[string]restartInfo{},
-		Alerts:   map[string]string{},
-		Exits:    map[string]string{},
+		BootID:             systemBootID(),
+		Procs:              map[string]procInfo{},
+		Tasks:              map[string]TaskState{},
+		Desired:            map[string]bool{},
+		Restarts:           map[string]restartInfo{},
+		Alerts:             map[string]string{},
+		Exits:              map[string]string{},
+		LastLogCleanupUnix: d.lastLogCleanupUnix,
 	}
 	for k, v := range d.procs {
 		st.Procs[k] = v
@@ -485,6 +505,8 @@ func (d *Daemon) loadState() {
 			d.tstate[t.ID] = ts
 		}
 	}
+	// 上次日志自动清理时间（1.0.144 起）：重启后接着算，不重复清。
+	d.lastLogCleanupUnix = st.LastLogCleanupUnix
 }
 
 func (d *Daemon) kick() {
@@ -865,6 +887,18 @@ func (d *Daemon) dispatch(r Request) Response {
 		return d.cmdTune(r)
 	case "sched.check":
 		return d.cmdCheckEvery(r)
+	case "logs.cleanup":
+		return d.cmdCleanupLogsNow(r)
+	case "logs.cleanup.set":
+		return d.cmdSetLogCleanup(r)
+	case "config.backup":
+		return d.cmdConfigBackup(r)
+	case "config.backups":
+		return d.cmdConfigBackups(r)
+	case "config.restore":
+		return d.cmdConfigRestore(r)
+	case "config.backup.del":
+		return d.cmdConfigBackupDel(r)
 	case "legacy.import":
 		err := d.mutate(func(c *Config) error {
 			importLegacy(d.paths, c, d.lg)
@@ -1714,6 +1748,9 @@ func (d *Daemon) report() Report {
 	// ids 与文案一次持锁取完：两段加锁中间被删会追加空字符串。
 	d.mu.Lock()
 	rep.AlarmDead = d.alarmDead
+	rep.LogCleanupEnabled = cfg.LogCleanupEnabled
+	rep.LogCleanupDays = cfg.LogCleanupDays
+	rep.LastLogCleanup = d.lastLogCleanupUnix
 	ids := make([]string, 0, len(d.alerts))
 	for id := range d.alerts {
 		ids = append(ids, id)

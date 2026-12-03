@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 主页“查看日志”行：列表图标（1.0.141 起，替代文档图标 ic_svc_doc）。
+     圆点+横线，无矩形外框——文档图标是长方形，用户觉得不协调。
+     描边风格与其它行图标一致：横线 strokeWidth 1.8、round 端点；圆点为实心小圆。
+     颜色由装它的 ImageView 的 android:tint="@color/text_muted" 给，跟随浅色/深色。
+     24x24 正方形 viewport；装它的 ImageView 用 fitCenter，绝不拉伸。
+     注意：设置页“配置”行（显示 ayu.json 文件名）仍用文档图标 ic_svc_doc，不动它。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#000000"
+        android:pathData="M4,6 m-1.3,0 a1.3,1.3 0 1,0 2.6,0 a1.3,1.3 0 1,0 -2.6,0 M4,12 m-1.3,0 a1.3,1.3 0 1,0 2.6,0 a1.3,1.3 0 1,0 -2.6,0 M4,18 m-1.3,0 a1.3,1.3 0 1,0 2.6,0 a1.3,1.3 0 1,0 -2.6,0" />
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:pathData="M9.75,6 H20.25 M9.75,12 H20.25 M9.75,18 H20.25" />
+</vector>

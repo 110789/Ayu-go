@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 设置页“日志自动清理”行：垃圾桶（1.0.144 起）。描边风格与其它行图标一致：
+     盖 + 筒身 + 两道竖线，strokeWidth 1.8、round 端点。颜色由装它的 ImageView 的
+     android:tint="@color/text_muted" 给，跟随浅色/深色。24x24 正方形 viewport；
+     装它的 ImageView 用 fitCenter，绝不拉伸。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#000000" android:strokeWidth="1.8"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M4 7h16 M9 7V5c0-0.6 0.4-1 1-1h4c0.6 0 1 0.4 1 1v2 M6 7l0.9 12.2c0.1 1 0.9 1.8 1.9 1.8h6.4c1 0 1.8-0.8 1.9-1.8L18 7 M10 11v6 M14 11v6" />
+</vector>

@@ -127,10 +127,9 @@
 
                                         <TextView
                                             android:id="@+id/ksu_status_pid"
-                                            android:layout_width="0dp"
+                                            android:layout_width="wrap_content"
                                             android:layout_height="wrap_content"
-                                            android:layout_marginStart="8dp"
-                                            android:layout_weight="1"
+                                            android:layout_marginStart="4dp"
                                             android:ellipsize="end"
                                             android:maxLines="1"
                                             android:textColor="@color/text_secondary"
@@ -139,8 +138,8 @@
                                         <TextView
                                             android:layout_width="wrap_content"
                                             android:layout_height="wrap_content"
-                                            android:layout_marginStart="10dp"
-                                            android:layout_marginEnd="10dp"
+                                            android:layout_marginStart="4dp"
+                                            android:layout_marginEnd="4dp"
                                             android:text="·"
                                             android:textColor="@color/text_secondary"
                                             android:textSize="14sp" />
@@ -153,10 +152,9 @@
 
                                         <TextView
                                             android:id="@+id/ksu_status_mem"
-                                            android:layout_width="0dp"
+                                            android:layout_width="wrap_content"
                                             android:layout_height="wrap_content"
-                                            android:layout_marginStart="8dp"
-                                            android:layout_weight="1"
+                                            android:layout_marginStart="4dp"
                                             android:ellipsize="end"
                                             android:maxLines="1"
                                             android:textColor="@color/text_secondary"

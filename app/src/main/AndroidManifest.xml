@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.ayugo.manager"
-    android:versionCode="136"
-    android:versionName="1.0.135">
+    android:versionCode="137"
+    android:versionName="1.0.136">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 

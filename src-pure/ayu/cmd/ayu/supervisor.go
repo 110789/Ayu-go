@@ -626,14 +626,83 @@ func (d *Daemon) waitReady(s Service) {
 		}
 		return
 	}
-	// No port to probe: wait up to 2s for the process to settle, but return
-	// as soon as it is gone so startSvc can report the exit immediately.
+	// No port to probe: wait up to 2s for the process to settle. Only
+	// return early once the process has been seen and then disappears
+	// (it exited, so startSvc can report it). If it never appears, wait
+	// the full budget — a script that daemonizes (shell exits, real
+	// process appears a moment later) must not be reported dead on the
+	// first empty check (1.0.159). Do NOT return early on "process
+	// present": that hands back the transient shell/helper before it
+	// exits and the real child is adopted (the old loop waited for the
+	// direct child to settle for exactly this reason).
+	seen := false
 	for i := 0; i < 4; i++ {
 		time.Sleep(readyWaitTick)
-		if len(d.pidsOf(s)) == 0 {
+		if len(d.pidsOf(s)) > 0 {
+			seen = true
+			continue
+		}
+		if seen {
 			return
 		}
 	}
+}
+
+// daemonStartCutoff 返回“本守护进程（Daemon 结构体）创建时刻”
+// 对应的 procInfo：F3 只认这个时刻之后才出现的进程。不能用
+// os.Getpid() 的启动时刻——测试里 Daemon 只是测试二进制里的一个
+// 结构体，测试二进制比被测进程启动得早得多；生产上守护进程重启后
+// 老进程也可能比新守护进程的进程启动得早。createdTicks 是 newDaemon
+// 里记的创建时刻滴答（/proc/uptime，单调时钟），可与
+// /proc/<pid>/stat 的 starttime 直接比对（filterStartedAfter 的
+// 规矩）。/proc/uptime 读不到时回退到墙钟换算（可能受时钟调整影响，
+// 仅作兜底）。
+func (d *Daemon) daemonStartCutoff() procInfo {
+	ticks := d.createdTicks
+	if ticks <= 0 {
+		ticks = int64(d.boot.Sub(d.sysBoot).Seconds() * 100)
+		if ticks < 0 {
+			ticks = 0
+		}
+	}
+	return procInfo{PID: 0, Start: strconv.FormatInt(ticks, 10)}
+}
+
+// scanOwnInstance 找一个服务已在运行的实例（startSvc 的“已在运行”
+// 兜底，1.0.159）。只用强身份特征：Match（用户显式给的）、端口
+// （持有人，program 按 Exe 过滤）、StartCmd 脚本（脚本本身 + 同
+// 目录可执行文件）、脚本路径。刻意不用裸 Exe+参数扫描
+// （scanExeAdopt）：sleep 这类通用二进制只凭 Exe+参数无法区分，
+// 会把别的测试/上次运行漏下的同名进程也认成自己的（H1，
+// OlderSameExe）。只认 daemon 创建时刻之后出现的进程
+// （daemonStartCutoff），更早的绝不认领。
+func (d *Daemon) scanOwnInstance(s Service) []int {
+	since := d.daemonStartCutoff()
+	if s.Match != "" {
+		if found := scanCmdline(s.Match); len(found) > 0 {
+			return filterStartedAfter(found, since)
+		}
+	}
+	if s.Port > 0 {
+		if found := d.scanPortInstance(s); len(found) > 0 {
+			return filterStartedAfter(found, since)
+		}
+	}
+	if s.Kind == "script" || (s.Kind == "program" && strings.EqualFold(filepath.Ext(s.Exe), ".sh")) {
+		script := s.Exe
+		if s.Kind == "script" && !filepath.IsAbs(script) {
+			script = filepath.Join(s.Dir, script)
+		}
+		if found := scanCmdline(script); len(found) > 0 {
+			return filterStartedAfter(found, since)
+		}
+	}
+	if s.StartCmd != "" {
+		if found := d.scanStartCmdInstance(s); len(found) > 0 {
+			return filterStartedAfter(found, since)
+		}
+	}
+	return nil
 }
 
 func (d *Daemon) startSvc(id string, byUser bool) (string, error) {
@@ -675,6 +744,24 @@ func (d *Daemon) startSvc(id string, byUser bool) (string, error) {
 		if !want {
 			d.opMu.Unlock()
 			return "", fmt.Errorf("%s 已停止", s.Name)
+		}
+	}
+	// pidsOf 没认出、但进程其实已在跑（别的路径刚拉起来、还没登记
+	// procs，或外部起的）：按启动特征再扫一次，认出是自家进程就
+	// 直接报“已在运行”，别走到端口守卫把它当外来进程拦下
+	// （1.0.159）。只在 pidsOf 为空时扫一次，开销与一次启动相当。
+	// scanOwnInstance 与 scanStartupInstance 同优先级，但端口分支
+	// 只在 program+非 .sh Exe 时才用（scanPortInstance 会按 Exe
+	// 过滤持有人）：StartCmd/脚本服务没有可比对的 Exe，裸端口持有
+	// 人不能当成自家进程——那是端口守卫要拦的外来进程。
+	if found := d.scanOwnInstance(s); len(found) > 0 {
+		if adopted := d.verifyAndCacheFound(s, found, d.startupScanDesc(s)); len(adopted) > 0 {
+			d.logAdopted(s, adopted)
+			d.opMu.Unlock()
+			if byUser {
+				d.markDesired(id, true)
+			}
+			return fmt.Sprintf("%s 已在运行  PID %v", s.Name, adopted), nil
 		}
 	}
 	// 端口守卫（G-P1-2/H6/H7）：端口已被别的进程占着时绝不拉新进程，
@@ -992,8 +1079,17 @@ func (d *Daemon) superviseOnce() time.Time {
 		// 这里不提前恢复，以免绕过它的 StartDelay 门。
 		booted := d.bootDone[s.ID]
 		cold := d.coldStart
+		// 正在由开机/重载路径拉起的服务也跳过：desired 已记、进程
+		// 还没登记的窗口里它看着像“死了”，监督一碰就排重启、撞
+		// 上刚拉起来的进程（1.0.159）。booting 由 bootStartWithRetry
+		// 置位、markBootDone 清掉，覆盖 bootSequence 延迟门、
+		// addedAuto（配置导入后拉起，coldStart 早已解除）与后台重试。
+		booting := d.booting[s.ID]
 		d.mu.Unlock()
 		if cold && s.Auto && !booted {
+			continue
+		}
+		if booting {
 			continue
 		}
 		if !want {
@@ -1247,20 +1343,47 @@ func (d *Daemon) tryRestart(s Service) {
 		latest := d.cfg.service(s.ID)
 		allowed := latest != nil && !latest.Hidden && latest.Restart && d.desired[s.ID] && d.rst[s.ID] == ri &&
 			(d.ctx == nil || d.ctx.Err() == nil)
-		if allowed {
-			// procs 登记只在真正要拉起的这一刻才删：退避等待期间
-			// 保留登记，pidsOf 才能继续认出同组残留进程（双 fork
-			// 守护化），免得退避到期后重复拉起。
-			delete(d.procs, s.ID)
-		} else if d.rst[s.ID] == ri {
-			ri.Starting = false
-			ri.Pending = false
-		}
-		d.mu.Unlock()
-		d.opMu.Unlock()
 		if !allowed {
+			if d.rst[s.ID] == ri {
+				ri.Starting = false
+				ri.Pending = false
+			}
+			d.mu.Unlock()
+			d.opMu.Unlock()
 			return
 		}
+		d.mu.Unlock()
+		// 退避等待期间服务可能已被开机/重载路径拉起来：先复核存活，
+		// 再决定删不删 procs 登记。登记一删，pidsOf 就认不出刚拉
+		// 起来的活进程，端口守卫会把它当外来进程拦下、再排一轮
+		// 重启，无限循环（1.0.159：18:07 日志里 Ayu 8080 就是这么
+		// 撞上的）。复核时只持 opMu（pidsOf 自己取 d.mu），不与
+		// 别的 start/stop 抢跑。
+		if p := d.pidsOf(*latest); len(p) > 0 {
+			// 服务已在运行（别的路径在退避期间拉起来的）：不删登记、
+			// 不拉副本，按“已恢复”收尾；重启预算留给 noteStable
+			// 在稳定后清掉。
+			d.mu.Lock()
+			if d.rst[s.ID] == ri {
+				ri.Starting = false
+				ri.Pending = false
+			}
+			d.mu.Unlock()
+			d.opMu.Unlock()
+			d.clearGaveUp(s.ID)
+			d.notifySvcRecovered(*latest)
+			d.mu.Lock()
+			d.supReq = true
+			d.mu.Unlock()
+			d.kick()
+			return
+		}
+		// 确认死了才删登记：startSvc 随后会重建它。失败时留一条
+		// 旧登记也无害（pidsOf 按 PID+启动时间验活，死了就走认领）。
+		d.mu.Lock()
+		delete(d.procs, s.ID)
+		d.mu.Unlock()
+		d.opMu.Unlock()
 		if msg, err := d.startSvc(s.ID, false); err != nil {
 			// A8-P2-4：重启失败是守护进程诊断，不走 svcLog 门控。
 			d.lg.Printf("%s 重启失败: %v", s.Name, err)
@@ -1483,7 +1606,17 @@ func (d *Daemon) bootStartWithRetry(id string) {
 		return
 	}
 	// 自启服务本来就该跑：先把运行意图记下来，再以“非用户操作”拉起，
-	// 失败时不再把 desired 清掉。
+	// 失败时不再把 desired 清掉。正在拉起的标记（booting）与
+	// markBootDone 对称：监督器在拉起/后台重试期间跳过这个服务，
+	// 免得 desired 已记、进程还没登记的窗口里把它当崩溃排重启
+	// （1.0.159：配置导入后 addedAuto 拉起时 coldStart 早已解除，
+	// 冷启动门拦不住，监督与拉起会抢跑、撞端口守卫）。
+	d.mu.Lock()
+	if d.booting == nil {
+		d.booting = map[string]bool{}
+	}
+	d.booting[id] = true
+	d.mu.Unlock()
 	d.markDesired(id, true)
 	msg, err := d.bootStartOnce(id)
 	if err == nil {
@@ -1518,6 +1651,9 @@ func (d *Daemon) markBootDone(id string) {
 		d.bootDone = map[string]bool{}
 	}
 	d.bootDone[id] = true
+	// 开机/重载拉起结束，监督器从此接管：正在拉起的标记与 bootDone
+	// 对称清掉，否则监督器永远跳过这个服务、崩了也不重启。
+	delete(d.booting, id)
 	d.mu.Unlock()
 }
 

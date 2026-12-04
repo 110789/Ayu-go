@@ -84,31 +84,33 @@ type Daemon struct {
 	// cleanupMu 只在日志清理里拿（cleanupLogs 内部再拿 logMu 做截断），
 	// 顺序在 logMu 之前（cleanupMu → logMu），其余代码绝不拿它；
 	// mu 与 cleanupMu 从不同时持有（maybeCleanupLogs 先后拿，不嵌套）。
-	mu          sync.Mutex
-	stMu        sync.Mutex
-	opMu        sync.Mutex
-	cleanupMu   sync.Mutex // 串行化日志清理（定时 + 手动立即清理互斥）
-	cfg         Config
-	procs       map[string]procInfo
-	children    map[string]procInfo
-	discovered  map[string][]procInfo
-	portOwn     map[string]portOwnEntry // 端口归属缓存（2.1.33）：服务 ID → 上次认领结果，内存里，不持久化
-	desired     map[string]bool
-	bootDone    map[string]bool // bootSequence 已处理过的自启服务（成功或 3 次失败均算）
-	exits       map[string]string
-	rst         map[string]*restartInfo
-	tstate      map[string]TaskState
-	running     map[string]bool
-	supReq      bool
-	coldStart   bool
-	quit        context.CancelFunc
-	ctx         context.Context // runDaemon 的退出 ctx，tryRestart 的退避等待用它打断
-	opsWG       sync.WaitGroup  // 在途 startSvc/stopSvc/tryRestart/bootSequence/mainLoop：quit 时等它们收敛（有宽限）
-	opsMu       sync.Mutex      // 串行化 opsAdd 与“退出开始”标志（见 opsAdd）
-	opsQuitting bool            // 退出已开始：新的 start/stop/reload 直接拒绝，不再 Add
-	boot        time.Time
-	sysBoot     time.Time // 系统开机时间（/proc/stat btime），boot@ 任务的基线
-	wake        chan struct{}
+	mu           sync.Mutex
+	stMu         sync.Mutex
+	opMu         sync.Mutex
+	cleanupMu    sync.Mutex // 串行化日志清理（定时 + 手动立即清理互斥）
+	cfg          Config
+	procs        map[string]procInfo
+	children     map[string]procInfo
+	discovered   map[string][]procInfo
+	portOwn      map[string]portOwnEntry // 端口归属缓存（2.1.33）：服务 ID → 上次认领结果，内存里，不持久化
+	desired      map[string]bool
+	bootDone     map[string]bool // bootSequence 已处理过的自启服务（成功或 3 次失败均算）
+	booting      map[string]bool // 正在由开机/重载路径拉起的服务（bootStartWithRetry 进行中，含后台重试）：监督器跳过它，免得把它当崩溃（1.0.159，监督与启动竞态）
+	exits        map[string]string
+	rst          map[string]*restartInfo
+	tstate       map[string]TaskState
+	running      map[string]bool
+	supReq       bool
+	coldStart    bool
+	quit         context.CancelFunc
+	ctx          context.Context // runDaemon 的退出 ctx，tryRestart 的退避等待用它打断
+	opsWG        sync.WaitGroup  // 在途 startSvc/stopSvc/tryRestart/bootSequence/mainLoop：quit 时等它们收敛（有宽限）
+	opsMu        sync.Mutex      // 串行化 opsAdd 与“退出开始”标志（见 opsAdd）
+	opsQuitting  bool            // 退出已开始：新的 start/stop/reload 直接拒绝，不再 Add
+	boot         time.Time
+	createdTicks int64     // Daemon 结构体创建时刻的时钟滴答（/proc/uptime，单调）：F3 只认此时刻之后出现的进程（H1）
+	sysBoot      time.Time // 系统开机时间（/proc/stat btime），boot@ 任务的基线
+	wake         chan struct{}
 	// 卸载看门（1.0.147）：uninstallCh 是 inotify 信号（buffered 1），
 	// uninstalling 一旦立起来，saveState 与一切新启动（服务/开机
 	// 序列/任务）都停掉，删完的文件不会再长出来；taskProcs 记在跑
@@ -151,23 +153,25 @@ func newDaemon(p Paths) (*Daemon, error) {
 		sysBoot = time.Now()
 	}
 	d := &Daemon{
-		paths:       p,
-		procs:       map[string]procInfo{},
-		children:    map[string]procInfo{},
-		discovered:  map[string][]procInfo{},
-		portOwn:     map[string]portOwnEntry{},
-		desired:     map[string]bool{},
-		bootDone:    map[string]bool{},
-		exits:       map[string]string{},
-		rst:         map[string]*restartInfo{},
-		tstate:      map[string]TaskState{},
-		running:     map[string]bool{},
-		boot:        time.Now(),
-		sysBoot:     sysBoot,
-		wake:        make(chan struct{}, 1),
-		uninstallCh: make(chan struct{}, 1),
-		taskProcs:   map[string]int{},
-		alerts:      map[string]string{},
+		paths:        p,
+		procs:        map[string]procInfo{},
+		children:     map[string]procInfo{},
+		discovered:   map[string][]procInfo{},
+		portOwn:      map[string]portOwnEntry{},
+		desired:      map[string]bool{},
+		bootDone:     map[string]bool{},
+		booting:      map[string]bool{},
+		exits:        map[string]string{},
+		rst:          map[string]*restartInfo{},
+		tstate:       map[string]TaskState{},
+		running:      map[string]bool{},
+		boot:         time.Now(),
+		createdTicks: uptimeTicks(),
+		sysBoot:      sysBoot,
+		wake:         make(chan struct{}, 1),
+		uninstallCh:  make(chan struct{}, 1),
+		taskProcs:    map[string]int{},
+		alerts:       map[string]string{},
 	}
 	d.lg = log.New(os.Stderr, "", log.LstdFlags)
 	if sysBootUnknown {
@@ -1053,9 +1057,11 @@ func (d *Daemon) reloadConfigFromDisk() error {
 			delete(d.discovered, id)
 			delete(d.exits, id)
 			// G-P1-1/G-P2-5：与 cmdDelService 对称，children 与
-			// bootDone 也清掉。
+			// bootDone 也清掉。booting 同款：删掉的服务不再被监督，
+			// 在途拉起的标记也不留（markBootDone 还会再清一次）。
 			delete(d.children, id)
 			delete(d.bootDone, id)
+			delete(d.booting, id)
 		}
 	}
 	d.mu.Unlock()
@@ -1322,8 +1328,10 @@ func (d *Daemon) cmdDelService(id string) Response {
 	delete(d.discovered, id)
 	// G-P1-1/G-P2-5：children 与 bootDone 对称清掉——不留的话，
 	// 重启后停/删会按旧组首杀进程、开机延迟门会被绕过。
+	// booting 同款清掉（在途拉起的标记不留）。
 	delete(d.children, id)
 	delete(d.bootDone, id)
+	delete(d.booting, id)
 	d.mu.Unlock()
 	d.saveState()
 	return result("已删除 "+s.Name+"（文件没有动）", err)

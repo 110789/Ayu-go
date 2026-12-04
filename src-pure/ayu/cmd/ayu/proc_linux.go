@@ -103,6 +103,24 @@ func systemBootID() string {
 
 // systemBootTime reads the system boot time from /proc/stat (btime).
 // It returns the zero time when the information is unavailable.
+// uptimeTicks 返回系统启动至今的时钟滴答数（/proc/uptime，单调时钟，
+// CLK_TCK=100）。读不到返回 0。
+func uptimeTicks() int64 {
+	b, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0
+	}
+	f := strings.Fields(string(b))
+	if len(f) == 0 {
+		return 0
+	}
+	sec, err := strconv.ParseFloat(f[0], 64)
+	if err != nil {
+		return 0
+	}
+	return int64(sec * 100)
+}
+
 func systemBootTime() time.Time {
 	b, err := os.ReadFile("/proc/stat")
 	if err != nil {

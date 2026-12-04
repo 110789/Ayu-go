@@ -1,4 +1,4 @@
-VERSION ?= 2.1.44
+VERSION ?= 2.1.45
 GOOS ?= linux
 GOARCH ?= $(shell go env GOARCH)
 

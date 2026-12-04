@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 public class DaemonManager {
 
     public static final String BIN_NAME = "Ayu-go";
-    public static final String VERSION = "2.1.44";
+    public static final String VERSION = "2.1.45";
     /** App 设备加密区根目录（DE 存储）：解锁前就能读，卸载时系统
      *  自动删。1.0.153 起默认管理目录与工作二进制都放这里，
      *  /data/local/tmp 里不再有 Ayu-go 自己的东西。开机脚本除外——

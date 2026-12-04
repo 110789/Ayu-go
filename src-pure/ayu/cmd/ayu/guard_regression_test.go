@@ -135,7 +135,10 @@ func TestGuardMaximumRetriesExactAndNotResetByUnrelatedSetting(t *testing.T) {
 		d.mu.Unlock()
 		d.superviseOnce()
 		want := i + 1
-		waitFor(t, "restart attempt", 4*time.Second, func() bool {
+		// 1.0.159：waitReady 对无端口服务等满 2 秒才判死（给守护化真身
+		// 出现留时间），一次重启尝试 = 退避 + 最长 2 秒启动，第 2 次
+		// 退避 2 秒 + 启动 2 秒 = 4 秒，4 秒上限正好卡线，放宽到 8 秒。
+		waitFor(t, "restart attempt", 8*time.Second, func() bool {
 			d.mu.Lock()
 			defer d.mu.Unlock()
 			r := d.rst[s.ID]

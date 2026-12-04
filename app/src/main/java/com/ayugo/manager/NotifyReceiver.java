@@ -10,7 +10,6 @@ import android.content.Intent;
 import android.os.Build;
 import android.util.Log;
 
-import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -34,15 +33,20 @@ import java.util.List;
  *
  * 通知鉴权（1.0.109 起，audit #4 J-P1-2 的长期修法）：广播必须带
  * 守护进程的 token，接收器先对 token，对不上就丢掉——别的 App
- * 再也不能伪造通知。token 是守护进程第一次发通知时在二进制旁
- * 生成的随机串（<二进制>.notify-token，0600、root 写）；旧版守护
+ * 再也不能伪造通知。token 是守护进程第一次发通知时在所管 Root 里
+ * 生成的随机串（<Root>/运行状态/Ayu-go.notify-token，0600、root 写）；旧版守护
  * 进程（2.1.22）发广播不带 token，升级后它发的那几条会被丢掉，
  * 直到新守护进程接管——这个窗口认了。
  *
- * 1.0.110（A6-P1-3）：token 跟着守护进程的二进制走，二进制有三处
- * 固定家——App 私有目录、su 拷贝兜底 /data/local/tmp/ayu-go-app、
- * 开机自启 MainActivity.BOOT_BIN（/data/local/tmp/Ayu-go），外加
- * ps 反查正在跑的守护进程的二进制位置（Termux 手动拉起的也在内）。
+ * 1.0.110（A6-P1-3）：token 曾经跟着守护进程的二进制走（私有目录、
+ * 开机 BOOT_BIN 两处固定家，外加 ps 反查正在跑的守护进程的二进制
+ * 位置）；1.0.150 删了旧的 su 拷贝兜底目录，不再认那里的 token。
+ * 1.0.152：token 搬进 Root/运行状态/（<Root>/运行状态/Ayu-go.notify-token），按管理
+ * 目录读，不再按二进制读；候选目录是默认管理目录、偏好里的管理
+ * 目录、正在跑的守护进程的目录（无 --dir 的用选择文件锚点反查）。
+ * 升级窗口：旧守护进程（token 还在二进制旁）发的那几条通知会被
+ * 丢掉，直到新守护进程接管并在 Root 里生成新 token——这个窗口认了，
+ * 与 2.1.22 那次同款。
  * 广播的 token 对上其中任何一个已知 token 即接受（多实例各有自己
  * 的 token）。丢弃时只记一笔原因日志（没带 token / 读不到存着的
  * token / token 对不上），绝不记 token 值。
@@ -56,9 +60,6 @@ public class NotifyReceiver extends BroadcastReceiver {
     private static final String TAG = "AyuNotify";
     private static final String TOKEN_EXTRA = "token";
     private static final String TOKEN_FILE = "Ayu-go.notify-token";
-    /** su 拷贝兜底的二进制位置（见 DaemonManager.TMP_BIN）：守护进程
-     * 跑在那里时 token 文件也在那里。 */
-    private static final String TMP_TOKEN_PATH = "/data/local/tmp/ayu-go-app/Ayu-go.notify-token";
     // 渠道改名（1.0.82 起）：旧的 ayu_notify 渠道在 dumpsys 里带
     // mDisableNotifChannelReasonCode=29，通知只进队不发出
     //（numEnqueuedByApp=1、numPostedByApp=0），疑似被 ColorOS  disable
@@ -157,11 +158,9 @@ public class NotifyReceiver extends BroadcastReceiver {
 
     /** 读存着的通知 token（A6-P1-3）：token 文件是 root 写的 0600，App 自己读不到，
      * 用 su cat 读（.last-dir 也是这么读的，见 DaemonManager.resolveDaemonRoot）。
-     * 三处固定路径——私有目录、/data/local/tmp 兜底、开机自启 BOOT_BIN
-     * （直接引用 MainActivity.BOOT_BIN 常量，不再写死第三个字面量）——
-     * 外加 ps 反查正在跑的守护进程的二进制位置（DaemonManager 已有找
-     * 二进制的逻辑，复用它拼出 <bin>.notify-token，Termux 手动拉起的
-     * 守护进程也在内；以后二进制再多一个家也不用改接收器）。
+     * 候选目录——默认管理目录、偏好里的管理目录、正在跑的守护进程的目录
+     * （无 --dir 的用选择文件锚点反查，DaemonManager.resolveDaemonRoot）——
+     * 各取 <Root>/运行状态/Ayu-go.notify-token。token 1.0.152 起在 Root/运行状态/ 里，不再放二进制旁。
      *
      * 1.0.111：不能一次 cat 全读——cat 只要有一个文件不存在就
      * 以 1 退出，runSuRaw 见非零退出就把全部输出都丢掉（返回
@@ -176,16 +175,16 @@ public class NotifyReceiver extends BroadcastReceiver {
      * 广播的 token 对上其中任何一个即接受。读不到返回空列表，
      * 调用方丢掉这条广播。 */
     private static List<String> readStoredTokens(Context context) {
-        List<String> paths = new ArrayList<>();
-        paths.add(new File(context.getFilesDir(), TOKEN_FILE).getAbsolutePath());
-        paths.add(TMP_TOKEN_PATH);
-        paths.add(MainActivity.BOOT_BIN + ".notify-token");
+        List<String> roots = new ArrayList<>();
+        roots.add(DaemonManager.FIXED_ROOT);
+        String saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("root_dir", "");
+        if (!saved.isEmpty() && !roots.contains(saved)) roots.add(saved);
         for (DaemonManager.DaemonProc d : DaemonManager.findAllDaemonProcs()) {
-            if (d.bin != null && !d.bin.isEmpty()) {
-                String p = d.bin + ".notify-token";
-                if (!paths.contains(p)) paths.add(p);
-            }
+            String r = (d.root != null && !d.root.isEmpty()) ? d.root : DaemonManager.resolveDaemonRoot(d);
+            if (r != null && !r.isEmpty() && !roots.contains(r)) roots.add(r);
         }
+        List<String> paths = new ArrayList<>();
+        for (String root : roots) paths.add(root + "/运行状态/" + TOKEN_FILE);
         StringBuilder cmd = new StringBuilder();
         for (String p : paths) {
             cmd.append("cat ").append(DaemonManager.shellQuote(p))

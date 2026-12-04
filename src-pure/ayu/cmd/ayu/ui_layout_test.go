@@ -16,7 +16,7 @@ import (
 
 func panelFixture() Report {
 	root := "/data/local/tmp/My"
-	return Report{Root: root, StorageDir: root, StorageLayout: categorizedLayout, ConfigPath: root + "/配置/ayu.json", LogRoot: root + "/日志", RuntimeDir: root + "/运行状态", CheckSec: 60, Services: []SvcStatus{
+	return Report{Root: root, StorageDir: root, StorageLayout: categorizedLayout, ConfigPath: root + "/配置/ayu.json", LogRoot: root + "/运行日志", RuntimeDir: root + "/运行状态", CheckSec: 60, Services: []SvcStatus{
 		{ID: "sing-box", Name: "sing-box", Kind: "program", Running: true, PIDs: []int{7908}, Uptime: 2106, Port: 9090, PortUp: true, Exe: "/data/local/tmp/Proxy/ebpf/sing-box/sing-box", Args: "run -c /data/local/tmp/Proxy/ebpf/sing-box/ebpf.json", Dir: "/data/local/tmp/Proxy/ebpf/sing-box", Log: true, Restart: true},
 		{ID: "sub-store", Name: "sub-store", Kind: "program", Running: true, PIDs: []int{7582}, Uptime: 787, Port: 3001, PortUp: true, Exe: "/data/local/tmp/sub_store/start.sh", Dir: "/data/local/tmp/sub_store", Log: true},
 		{ID: "ayu", Name: "Ayu", Kind: "program", Running: true, PIDs: []int{18527}, Uptime: 434, Port: 8080, PortUp: true},

@@ -31,8 +31,8 @@ func TestServiceLogDirEmptyFallsBack(t *testing.T) {
 	p := Paths{Root: t.TempDir()}
 	storage := filepath.Join(t.TempDir(), "store")
 	s := Service{ID: "svc", Kind: "program", Dir: filepath.Join(p.Root, "work")}
-	// 分类布局 → 统一目录下 日志/服务/。
-	if got := serviceLogPath(p, Config{StorageDir: storage, StorageLayout: categorizedLayout}, s); got != filepath.Join(storage, "日志", "服务", "svc.log") {
+	// 分类布局 → 统一目录下 运行日志/服务/。
+	if got := serviceLogPath(p, Config{StorageDir: storage, StorageLayout: categorizedLayout}, s); got != filepath.Join(storage, "运行日志", "服务", "svc.log") {
 		t.Fatalf("分类布局回退变了: %s", got)
 	}
 	// 普通布局 → 统一目录下 service-<id>.log。

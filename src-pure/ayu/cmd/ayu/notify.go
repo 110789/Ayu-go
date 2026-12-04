@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -16,33 +17,16 @@ import (
 	"ayu/internal/store"
 )
 
-// notifyTokenFile 是通知鉴权 token 的文件名（1.0.109 起，
-// audit #4 J-P1-2 的长期修法）：守护进程第一次发通知时在二进制旁
-// 生成一个随机 token，之后每次发通知都把它当 extra 带上；App 的
-// NotifyReceiver 收到广播先对 token，对不上就丢掉——别的 App 再也
-// 不能伪造通知。文件名不带 Root 哈希：token 只认“这份二进制”，
-// 不认目录；两个不同目录的守护进程如果共用同一份二进制，读到的
-// 是同一个 token，发出来的广播 App 照样认（它们本来就是同一个
-// App 的守护进程）。
-func notifyTokenFile(exe string) string {
-	return exe + ".notify-token"
-}
-
-// notifyTokenPath 返回当前二进制旁的 token 文件路径。
-func notifyTokenPath() (string, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	return notifyTokenPathFor(exe), nil
-}
-
-// notifyTokenPathFor 是 notifyTokenPath 的可测部分：二进制被替换后
-// os.Executable() 会带 " (deleted)" 后缀，不去掉 token 就会写到一个
-// 带后缀的新路径上，App 读的还是旧路径那份，通知全灭（A6-P2-17；
-// 与 ownDaemonProcesses 同款处理）。
-func notifyTokenPathFor(exe string) string {
-	return notifyTokenFile(strings.TrimSuffix(exe, " (deleted)"))
+// notifyTokenPathFor 是 token 文件在 Root 里的完整路径（1.0.152 起：
+// 写进所管的 Root/运行状态/，不再直接放 Root 下）：守护进程第一次
+// 发通知时在 Root 里生成一个随机 token，之后每次发通知都把它
+// 当 extra 带上；App 的 NotifyReceiver 收到广播先对 token，
+// 对不上就丢掉——别的 App 再也不能伪造通知。文件名不带 Root
+// 哈希：token 只认“这份 Root”，不认二进制；两个不同 Root 的
+// 守护进程各有自己的 token，同一 Root 的两份二进制（私有目录 +
+// 开机）共用同一个 token（它们本来就是同一个 App 的守护进程）。
+func notifyTokenPathFor(root string) string {
+	return filepath.Join(sidecarDir(root), "Ayu-go.notify-token")
 }
 
 // validNotifyToken 校验 token 格式：32 位小写十六进制。
@@ -123,12 +107,8 @@ func loadOrCreateNotifyTokenAt(path string) (string, error) {
 	return tok, nil
 }
 
-func loadOrCreateNotifyToken() (string, error) {
-	path, err := notifyTokenPath()
-	if err != nil {
-		return "", err
-	}
-	return loadOrCreateNotifyTokenAt(path)
+func loadOrCreateNotifyToken(root string) (string, error) {
+	return loadOrCreateNotifyTokenAt(notifyTokenPathFor(root))
 }
 
 // 注意（A6-P2-16，有意不做轮换）：token 没有轮换入口——token 是 0600
@@ -165,7 +145,7 @@ func (d *Daemon) notifyApp(tag, title, body string) {
 	// 1.0.109：广播带 token，接收器对不上就丢（audit #4 J-P1-2 的
 	// 长期修法）。token 拿不到就不发——没 token 的广播一定会被丢，
 	// 发了也白发，只记一笔。
-	token, err := loadOrCreateNotifyToken()
+	token, err := loadOrCreateNotifyToken(d.paths.Root)
 	if err != nil {
 		if d.lg != nil {
 			d.lg.Printf("通知 token 拿不到，跳过通知 %s: %v", tag, err)

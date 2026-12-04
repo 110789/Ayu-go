@@ -28,9 +28,20 @@ import java.util.concurrent.TimeUnit;
 public class DaemonManager {
 
     public static final String BIN_NAME = "Ayu-go";
-    public static final String VERSION = "2.1.36";
-    /** App 自带的管理目录（配置、日志、运行状态都放这里），用户不用填、不用管。 */
-    public static final String FIXED_ROOT = "/data/local/tmp/Ayu-go-app";
+    public static final String VERSION = "2.1.44";
+    /** App 设备加密区根目录（DE 存储）：解锁前就能读，卸载时系统
+     *  自动删。1.0.153 起默认管理目录与工作二进制都放这里，
+     *  /data/local/tmp 里不再有 Ayu-go 自己的东西。开机脚本除外——
+     *  它只能放 /data/adb/service.d/。 */
+    public static final String DE_BASE = "/data/user_de/0/com.ayugo.manager";
+    /** 工作/开机二进制：DE files 目录下（1.0.153 起；旧址
+     *  /data/local/tmp/Ayu-go 与 CE 私有目录二进制废弃）。 */
+    public static final String DE_BIN = DE_BASE + "/files/" + BIN_NAME;
+    /** App 自带的管理目录（配置、日志、运行状态都放这里），用户不用填、不用管。
+     *  与 Go 的 defaultRoot 同值。注意：这里写完整字面量（不拼 DE_BASE），
+     *  build.sh/build-ci.sh 的默认目录一致性检查靠 grep 抓这个字面量；
+     *  DE_BASE 与这里的前缀是同一目录，改一边时另一边也要改。 */
+    public static final String FIXED_ROOT = "/data/user_de/0/com.ayugo.manager/Ayu-go-app";
     /** 本次启动搬过来的旧目录（没有搬就是 null）；搬家失败时的说明。 */
     public static volatile String lastMigrationFrom = null;
     public static volatile String lastMigrationNote = "";
@@ -46,18 +57,13 @@ public class DaemonManager {
      * ≤1.0.108 的标记是空文件，读不到合法 SHA 就当没有标记，升级后
      * 第一次启动重解一次、把标记补成带 SHA 的。 */
     private static final String IPC_MARKER = BIN_NAME + ".ipc1." + VERSION;
-    private static final String TMP_BIN = "/data/local/tmp/ayu-go-app/Ayu-go";
 
-    /** Termux 等位置的 Ayu-go 二进制候选（用于找记住的目录）。 */
-    public static final String[] BIN_CANDIDATES = {
-            "/data/data/com.termux/files/home/Ayu-go",
-            "/data/data/com.termux/files/home/ayu-go/Ayu-go",
-            "/data/data/com.termux/files/usr/bin/Ayu-go",
-            "/data/local/tmp/Ayu-go",
-            "/data/local/tmp/ayu-go/Ayu-go",
-            "/sdcard/Ayu-go",
-            "/storage/emulated/0/Ayu-go"
-    };
+    /** App 的 DE files 目录（createDeviceProtectedStorageContext().
+     *  getFilesDir()）：工作/开机二进制放这里。DE 区解锁前就能读，
+     *  卸载时系统自动删；1.0.153 起不再用 CE 私有目录放二进制。 */
+    public static File deFilesDir(Context ctx) {
+        return ctx.createDeviceProtectedStorageContext().getFilesDir();
+    }
 
     /** su -c 执行命令，返回 stdout（超时、失败或退出码非 0 返回 null）。 */
     public static String runSu(String cmd, int timeoutSec) {
@@ -226,14 +232,8 @@ public class DaemonManager {
         return out != null && out.contains("Ayu-go " + VERSION);
     }
 
-    /** 两份文件 SHA256 是否一致（J-P2-13：su 拷贝兜底用，/data/local/tmp 人人可写，光验版本字符串不够）。 */
-    private static boolean sha256Matches(File a, File b) {
-        String ha = sha256File(a), hb = sha256File(b);
-        return ha != null && ha.equals(hb);
-    }
-
-    /** J9-P1-2：MainActivity 的开机二进制 SHA 门共用——1.0.129 起公开，
-     *  同步后记 BOOT_BIN 的 SHA256，下次只比 SHA 就能检出替换/损坏。 */
+    /** J9-P1-2：MainActivity 的 DE 二进制 SHA 门共用——1.0.129 起公开，
+     *  同步后记 DE_BIN 的 SHA256，下次只比 SHA 就能检出替换/损坏。 */
     public static String sha256File(File f) {
         try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
@@ -257,11 +257,14 @@ public class DaemonManager {
      * 但标记还在时，旧逻辑会直接返回坏二进制。SHA 是免 su 的本地
      * 计算，快路径不加 su 调用。≤1.0.108 的标记是空文件，读不到合法
      * SHA 就当没有标记，调用方重解一次、把标记补成带 SHA 的。
-     * 注意：/data/local/tmp 里的那份不算——它是 extractBinary 的 su 拷贝兜底，
-     * 任何人都能写，没经过这里的标记校验，不能直接信任。 */
+     * 注意：这里只认 DE files 目录里的这一份；1.0.153 之前 CE 私有目录
+     *  里的二进制废弃（extractBinaryLocked 验过新二进制后顺手删掉它）。
+     *  1.0.150：临时兜底目录已删，extractBinary 失败就直接返回 null，
+     *  不再往 /data/local/tmp 里拷。 */
     private static String binPathIfReady(Context ctx) {
-        File out = new File(ctx.getFilesDir(), BIN_NAME);
-        File marker = new File(ctx.getFilesDir(), IPC_MARKER);
+        File dir = deFilesDir(ctx);
+        File out = new File(dir, BIN_NAME);
+        File marker = new File(dir, IPC_MARKER);
         if (out.exists() && marker.exists() && out.length() > 0 && out.canExecute()) {
             String expected = readMarkerSha(marker);
             if (expected != null && expected.equals(sha256File(out))) {
@@ -304,11 +307,25 @@ public class DaemonManager {
     /** 解包互斥：两个并发调用共用同一个 Ayu-go.tmp 会写坏二进制。 */
     private static final Object EXTRACT_LOCK = new Object();
 
-    /** 把内嵌二进制解到 App 私有目录，返回绝对路径（失败返回 null）。 */
+    /** 把内嵌二进制解到 App 的 DE files 目录，返回绝对路径（失败返回 null）。 */
     public static String extractBinary(Context ctx) {
         synchronized (EXTRACT_LOCK) {
             return extractBinaryLocked(ctx);
         }
+    }
+
+    /** 1.0.153：旧版 CE 私有目录里的二进制与标记在 DE 二进制验过后
+     *  顺手删掉（只剩 DE 这一份；删不掉也不影响——卸载时系统会清 CE
+     *  目录）。只在新二进制已验证时删：解包失败时旧二进制还在，App
+     *  还能用旧守护进程兜底（旧守护进程靠 inode 继续跑，不依赖路径）。 */
+    private static void cleanupLegacyCeBinary(Context ctx) {
+        try {
+            new File(ctx.getFilesDir(), BIN_NAME).delete();
+            new File(ctx.getFilesDir(), BIN_NAME + ".ipc1").delete();
+            File[] stale = ctx.getFilesDir().listFiles((dir, name) ->
+                    name.startsWith(BIN_NAME + ".ipc1."));
+            if (stale != null) for (File f : stale) f.delete();
+        } catch (Exception ignored) {}
     }
 
     private static String extractBinaryLocked(Context ctx) {
@@ -319,11 +336,16 @@ public class DaemonManager {
             // 1.0.99：标记文件名带版本号（见 IPC_MARKER），1.0.98 不带版本是
             // 接管回归的根因——旧版二进制 + 旧标记会让这里直接返回旧二进制。
             String ready = binPathIfReady(ctx);
-            if (ready != null) return ready;
-            File out = new File(ctx.getFilesDir(), BIN_NAME);
-            File marker = new File(ctx.getFilesDir(), IPC_MARKER);
+            if (ready != null) {
+                cleanupLegacyCeBinary(ctx);
+                return ready;
+            }
+            File dir = deFilesDir(ctx);
+            dir.mkdirs();
+            File out = new File(dir, BIN_NAME);
+            File marker = new File(dir, IPC_MARKER);
             // 先写临时文件再原子重命名，失败不留半截二进制；流用 try-with-resources 关掉。
-            File tmp = new File(ctx.getFilesDir(), BIN_NAME + ".tmp");
+            File tmp = new File(dir, BIN_NAME + ".tmp");
             try (InputStream in = ctx.getAssets().open(BIN_NAME);
                  FileOutputStream fos = new FileOutputStream(tmp)) {
                 byte[] buf = new byte[65536];
@@ -342,25 +364,33 @@ public class DaemonManager {
             }
             Process chmod = Runtime.getRuntime().exec(new String[]{"chmod", "755", out.getAbsolutePath()});
             if (!chmod.waitFor(10, TimeUnit.SECONDS)) { chmod.destroy(); return null; }
-            if (out.canExecute() && verifyBin(out.getAbsolutePath())) {
+            // 校验重试一次（1.0.147）：首次运行时 root 授权弹窗可能还没点，
+            // verifyBin 只有 5 秒超时；等 2 秒再验一次，只重试一次。两次都
+            // 失败就返回 null，不再兜底——用户点了授权重进 App 就好。
+            boolean ok = out.canExecute() && verifyBin(out.getAbsolutePath());
+            if (!ok) {
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                ok = out.canExecute() && verifyBin(out.getAbsolutePath());
+            }
+            if (ok) {
                 // 1.0.109：标记里写进二进制的 SHA，下次启动 binPathIfReady
                 // 先对 SHA 再信任；写不进去就删标记——这一次照常用，下次
                 // 启动重解，不把没校验的二进制当成已校验的返回。
                 if (!writeMarkerSha(marker, out)) marker.delete();
                 // 1.0.99：清掉 ≤1.0.98 留下的不带版本旧标记，避免它以后被误认。
-                new File(ctx.getFilesDir(), BIN_NAME + ".ipc1").delete();
+                new File(dir, BIN_NAME + ".ipc1").delete();
                 // D6-J3：清掉旧版本留下的标记（Ayu-go.ipc1.<旧版本>），只留
                 // 当前版本这份——每次升级留一个，越攒越多。
-                File[] stale = ctx.getFilesDir().listFiles((dir, name) ->
+                File[] stale = dir.listFiles((d, name) ->
                         name.startsWith(BIN_NAME + ".ipc1.") && !name.equals(IPC_MARKER));
                 if (stale != null) for (File f : stale) f.delete();
+                cleanupLegacyCeBinary(ctx);
                 return out.getAbsolutePath();
             }
-            // 私有目录里的二进制跑不起来（个别机型/SELinux 会拦）：改由 su 拷到
-            // /data/local/tmp 再跑，App 只认校验通过的那个。
-            runSu("mkdir -p /data/local/tmp/ayu-go-app && cp " + shellQuote(out.getAbsolutePath())
-                    + " " + shellQuote(TMP_BIN) + " && chmod 755 " + shellQuote(TMP_BIN), 10);
-            if (verifyBin(TMP_BIN) && sha256Matches(out, new File(TMP_BIN))) return TMP_BIN;
             return null;
         } catch (Exception e) {
             return null;
@@ -368,7 +398,8 @@ public class DaemonManager {
     }
 
     /** 守护进程进程信息（ps 读到的）。bin 是命令行里的二进制路径，
-     * 没有 --dir 的进程（如开机脚本拉起的）靠它找 last-dir 选择文件反查目录。 */
+     * 没有 --dir 的进程（如开机脚本拉起的）靠默认目录里的选择文件
+     * 锚点反查目录。 */
     public static class DaemonProc {
         public int pid;
         public int uid;
@@ -395,7 +426,7 @@ public class DaemonManager {
     }
 
     /** 按配置目录过滤的 findDaemonProc：两个守护进程同时跑时，只认管这个目录的那个。
-     * 没有 --dir 的进程（开机脚本拉起的）用它二进制旁的 last-dir 选择文件反查目录，
+     * 没有 --dir 的进程（开机脚本拉起的）用默认目录里的选择文件锚点反查目录，
      * 不然按目录永远查不到它，停旧进程、等退出这些判断都会误判。 */
     public static DaemonProc findDaemonProc(String root) {
         // J5-P2-5：root 为空时不再回退到 ps 里第一个进程——那可能是别的目录的
@@ -415,13 +446,15 @@ public class DaemonManager {
         return null;
     }
 
-    /** 没有 --dir 的守护进程：读它二进制旁的 <二进制>.last-dir.<uid>.json 反查目录。
-     * 选择文件是守护进程自己记的（Go 侧 instance_discovery.go，键名 "root"），
-     * 开机脚本只在该文件存在时才不带 --dir 拉守护进程，所以能反查到的就是它的目录；
-     * 查不到就返回空串，调用方按“不知道”处理。 */
-    private static String resolveDaemonRoot(DaemonProc d) {
-        if (d == null || d.bin.isEmpty()) return "";
-        String sel = d.bin + ".last-dir." + d.uid + ".json";
+    /** 没有 --dir 的守护进程：读默认管理目录里的选择文件锚点反查目录。
+     * 选择文件 1.0.152 起搬进 Root/运行状态/（<Root>/运行状态/Ayu-go.last-dir.<uid>.json），
+     * 所管 Root 不是默认目录时守护进程另在默认目录里写一份锚点，
+     * 所以只读默认目录这一处就能反查到；查不到就返回空串，
+     * 调用方按“不知道”处理。包内可见：NotifyReceiver 读 token 时
+     * 也要给无 --dir 的守护进程反查目录。 */
+    static String resolveDaemonRoot(DaemonProc d) {
+        if (d == null) return "";
+        String sel = FIXED_ROOT + "/运行状态/Ayu-go.last-dir." + d.uid + ".json";
         String content = runSu("cat " + shellQuote(sel), 5);
         if (content == null) return "";
         try {
@@ -535,16 +568,17 @@ public class DaemonManager {
         return waitPidGone(proc.pid, 3000);
     }
 
-    /** 从记住的目录文件找配置目录：<二进制>.last-dir.<uid>.json 里有 Root。 */
+    /** 从记住的目录文件找配置目录：<Root>/运行状态/Ayu-go.last-dir.<uid>.json 里有 Root。 */
     public static String findRememberedRoot() {
-        // 1) 已知候选位置旁边的记录文件
+        // 1) 默认管理目录里的选择文件锚点（1.0.152：选择文件搬进 Root/运行状态/，
+        // 所管 Root 不是默认目录时守护进程另在默认目录写一份锚点）。
         StringBuilder probes = new StringBuilder();
-        for (String bin : BIN_CANDIDATES) {
-            probes.append("ls ").append(bin).append(".last-dir.*.json 2>/dev/null; ");
-        }
-        // 2) 全盘找记录文件（用户的二进制可能放在别处）
+        probes.append("ls ").append(FIXED_ROOT).append("/运行状态/Ayu-go.last-dir.*.json 2>/dev/null; ");
+        // 2) 全盘找记录文件（记录文件 1.0.152 起在 Root/运行状态/ 里，不在二进制旁；
+        // 自定义 Root 可能在 /data 下，另加一层浅找）。
         probes.append("find /data/local/tmp /data/data/com.termux/files/home /sdcard /storage/emulated/0 ")
                 .append("-maxdepth 4 -name '*.last-dir.*.json' 2>/dev/null; ");
+        probes.append("find /data -maxdepth 2 -name '*.last-dir.*.json' 2>/dev/null; ");
         String out = runSu(probes.toString(), 10);
         if (out != null) {
             for (String path : out.split("\n")) {
@@ -850,10 +884,48 @@ public class DaemonManager {
                         + "），新守护进程没接管。请先在 Termux 里对它执行 ./Ayu-go quit，再重试。");
             }
             throw new Exception("守护进程已经在跑（PID " + proc.pid + "），但 App 连不上它。最后一次错误："
-                    + lastErr + "。请先在 Termux 里执行 kill " + proc.pid + " 掉它（kill 不走 IPC，./Ayu-go quit 走 IPC、连不上的守护进程不会响应），再重试。");
+                    + shortConnErr(lastErr) + "。请先在 Termux 里执行 kill " + proc.pid + " 掉它（kill 不走 IPC，./Ayu-go quit 走 IPC、连不上的守护进程不会响应），再重试。");
         }
-        throw new Exception("守护进程 15 秒还没起来（最后一次："
-                + (lastErr.isEmpty() ? "没有返回" : lastErr)
-                + "）。管理目录：" + rootDir);
+        throw new Exception("15 秒还没起来（最后一次：" + shortConnErr(lastErr)
+                + "）。管理目录：" + rootDir + stillUsingSuffix(ctx, rootDir));
+    }
+
+    /** 1.0.147：连接失败的原始报错缩成屏上能看的一句。Go 桥的 dial 报错里
+     *  的 socket 哈希由管理目录派生——屏上已直接显示目录，哈希是噪音；
+     *  “桥没有返回 JSON”这层包装对用户也是噪音。只留失败种类（连接被拒/
+     *  超时……），完整原文进 logcat，定位问题时在日志里还能查到。
+     *  已经是中文短句的报错（su 被拒等）原样保留。 */
+    static String shortConnErr(String e) {
+        if (e == null || e.isEmpty()) return "没有返回";
+        android.util.Log.w("Ayu-go", "连接守护进程失败（完整错误）: " + e);
+        String s = e;
+        if (s.startsWith("桥没有返回 JSON（输出：") && s.endsWith("）")) {
+            s = s.substring("桥没有返回 JSON（输出：".length(), s.length() - 1);
+        }
+        int dial = s.indexOf("dial unix @");
+        if (dial >= 0) {
+            int colon = s.indexOf(':', dial);
+            if (colon >= 0 && colon + 1 < s.length()) s = s.substring(colon + 1).trim();
+        }
+        if (s.contains("connection refused")) return "连接被拒";
+        if (s.contains("connection timed out") || s.contains("timeout")) return "连接超时";
+        if (s.contains("no such file or directory")) return "没在监听";
+        if (s.length() > 80) return s.substring(0, 80) + "…";
+        return s;
+    }
+
+    /** 1.0.147：切目录失败时在报错里补一句仍在用的旧目录——设置页显示的
+     *  是上次成功的目录（root_dir 偏好，只在 bootstrap 成功时更新），报错
+     *  里的是这次尝试的新目录，两处不加标注看起来各说各话。没切目录时
+     *  （尝试的目录就是偏好里的）不补。 */
+    private static String stillUsingSuffix(Context ctx, String attemptedRoot) {
+        try {
+            String saved = ctx.getSharedPreferences("ayu_native", Context.MODE_PRIVATE)
+                    .getString("root_dir", "");
+            if (!saved.isEmpty() && !stripSlash(saved).equals(stripSlash(attemptedRoot))) {
+                return "（仍用 " + saved + "）";
+            }
+        } catch (Exception ignored) {}
+        return "";
     }
 }

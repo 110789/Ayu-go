@@ -38,8 +38,8 @@ func TestCategorizedFlatUpgradePreservesFilesAndState(t *testing.T) {
 	if d.snapshot().StorageLayout != categorizedLayout {
 		t.Fatal(d.snapshot())
 	}
-	logsContain(t, filepath.Join(root, "日志", "服务", "proxy.log"), "OLD_SERVICE")
-	logsContain(t, filepath.Join(root, "日志", "管理器", "daemon.log"), "OLD_MANAGER")
+	logsContain(t, filepath.Join(root, "运行日志", "服务", "proxy.log"), "OLD_SERVICE")
+	logsContain(t, filepath.Join(root, "运行日志", "管理器", "daemon.log"), "OLD_MANAGER")
 	for _, old := range []string{"ayu.json", "storage.json", "service-proxy.log", "daemon.log"} {
 		if _, e := os.Stat(filepath.Join(root, old)); e != nil {
 			t.Fatal(e)

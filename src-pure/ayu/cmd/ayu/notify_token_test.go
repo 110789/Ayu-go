@@ -54,7 +54,8 @@ func TestNotifyTokenInvalidRegenerated(t *testing.T) {
 }
 
 // token 必须作为 --es token 带进 am broadcast 参数表，放在最后三项。
-func TestNotifyBroadcastArgsIncludeToken(t *testing.T) {	const tok = "0123456789abcdef0123456789abcdef"
+func TestNotifyBroadcastArgsIncludeToken(t *testing.T) {
+	const tok = "0123456789abcdef0123456789abcdef"
 	args := notifyBroadcastArgs("svc_x", "标题", "内容", tok)
 	if len(args) == 0 || args[0] != "/system/bin/am" {
 		t.Fatalf("参数表应以 /system/bin/am 开头，得到 %v", args)
@@ -124,13 +125,13 @@ func TestNotifyTokenEnforces0600(t *testing.T) {
 	}
 }
 
-// 1.0.110（A6-P2-17）：二进制被替换后的 " (deleted)" 后缀要去掉，
-// 否则 token 会写到带后缀的新路径上，App 读旧路径那份、通知全灭。
-func TestNotifyTokenPathTrimsDeletedSuffix(t *testing.T) {
-	if got := notifyTokenPathFor("/data/local/tmp/Ayu-go (deleted)"); got != "/data/local/tmp/Ayu-go.notify-token" {
-		t.Fatalf("应去掉 (deleted) 后缀，得到 %q", got)
+// 1.0.152：token 文件搬进所管的 Root/运行状态/，不再直接放 Root 下；
+// "(deleted)" 后缀问题随之消失（Root 路径不会带这个后缀）。
+func TestNotifyTokenPathInRoot(t *testing.T) {
+	if got := notifyTokenPathFor("/data/local/tmp/Ayu-go-app"); got != "/data/local/tmp/Ayu-go-app/运行状态/Ayu-go.notify-token" {
+		t.Fatalf("token 应在 Root/运行状态/ 里，得到 %q", got)
 	}
-	if got := notifyTokenPathFor("/data/local/tmp/Ayu-go"); got != "/data/local/tmp/Ayu-go.notify-token" {
-		t.Fatalf("正常路径不应变，得到 %q", got)
+	if got := notifyTokenPathFor("/data/ayu"); got != "/data/ayu/运行状态/Ayu-go.notify-token" {
+		t.Fatalf("token 应在 Root/运行状态/ 里，得到 %q", got)
 	}
 }

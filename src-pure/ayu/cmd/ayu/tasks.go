@@ -44,6 +44,11 @@ func (d *Daemon) lastOf(id string) spec.Last {
 // boot@（G-P1-9）；改触发时间后 SchedDay 由 cmdAddTask 清掉，当天新时间能跑。
 func (d *Daemon) beginTask(t Task, manual bool) bool {
 	d.mu.Lock()
+	// 卸载清理期间不再起新任务（schedStep 与 cmdRunTask 都走这里）。
+	if d.uninstalling {
+		d.mu.Unlock()
+		return false
+	}
 	if d.cfg.task(t.ID) == nil {
 		// 快照与执行之间任务已被删除：不执行已删任务（G-P2-24）。
 		// cmdRunTask 与 schedStep 拿的都是快照，这里是最后一道防线。
@@ -221,6 +226,8 @@ func taskShell() string {
 // execTask 执行一条任务。notifyOnFail 只对定时触发的任务为真：
 // 失败时发一条通知；手动点的任务用户就在 App 里看着结果，不用再通知。
 func (d *Daemon) execTask(t Task, notifyOnFail bool) (rc int, out string) {
+	// 任务结束（正常、超时、被卸载清理杀掉）时清掉 PID 登记。
+	defer d.clearTaskProc(t.ID)
 	defer func() {
 		// 任务执行里的 panic 只记日志、按失败收尾，不能把整个
 		// 守护进程拖垮，也不能让任务永远卡在 Running。
@@ -330,6 +337,14 @@ func (d *Daemon) execTask(t Task, notifyOnFail bool) (rc int, out string) {
 		fmt.Fprintf(w, "启动失败: %v\n", err)
 		rc = 127
 	} else {
+		// 登记任务 shell 的 PID（Setsid 组首）：卸载清理按组杀它，
+		// 不用等超时/硬上限。结束时由 defer 的 clearTaskProc 清掉。
+		d.mu.Lock()
+		if d.taskProcs == nil {
+			d.taskProcs = map[string]int{}
+		}
+		d.taskProcs[t.ID] = cmd.Process.Pid
+		d.mu.Unlock()
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
 		select {

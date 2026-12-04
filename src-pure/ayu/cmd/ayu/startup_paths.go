@@ -184,7 +184,7 @@ func prepareStartupDirectory(p Paths) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	// 定位文件缺失、Root 下又没有任何配置：先试二进制旁的备份
+	// 定位文件缺失、Root 下又没有任何配置：先试 Root 里的备份
 	//（删定位/重装后仍能指回原目录）；没有备份且 Root 里还留着
 	// 守护进程跑过的痕迹（运行状态/日志目录），说明这不是全新
 	// 目录——不要静默建空配置把原目录里的真实配置孤立，fail-closed
@@ -202,7 +202,7 @@ func prepareStartupDirectory(p Paths) error {
 		return err
 	}
 	if rootHasDaemonTraces(p) {
-		return fmt.Errorf("存储目录定位文件已丢失（定位文件 %s），且二进制旁没有可用备份；原配置未被删除，请用 `storage set <旧目录>` 指回原目录", p.StorageLocatorFile())
+		return fmt.Errorf("存储目录定位文件已丢失（定位文件 %s），且 Root 里没有可用备份；原配置未被删除，请用 `storage set <旧目录>` 指回原目录", p.StorageLocatorFile())
 	}
 	dir, err := validateLogDir(p.Root)
 	if err != nil {

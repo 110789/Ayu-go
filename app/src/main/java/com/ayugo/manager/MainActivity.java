@@ -34,18 +34,32 @@ public class MainActivity extends Activity {
     // 1.0.132：即时启动（stale-while-revalidate）——上次 live 报告的缓存文件
     //（App 私有目录），下次冷启动先画它，再等 live 报告来替换。
     private static final String LAST_REPORT_FILE = "last_report.json";
-    public static final String BOOT_BIN = "/data/local/tmp/Ayu-go";
+    /** 导入配置的文件选择器请求码（ACTION_OPEN_DOCUMENT 选 .json）。 */
+    private static final int IMPORT_CONFIG_REQ = 1001;
+    /** 导出配置的保存选择器请求码（ACTION_CREATE_DOCUMENT 存 .json）。 */
+    private static final int EXPORT_CONFIG_REQ = 1002;
+    /** 在线更新（1.0.158）：被忽略的版本号（tag，不带 v，存 SharedPreferences）。
+     *  忽略后手动再查同一版只报“已是最新版本”，出现更新的版再提示。 */
+    private static final String IGNORED_UPDATE_KEY = "ignored_update_version";
+    /** 在线更新：系统“安装未知应用”设置页的请求码；回来后若已允许就继续安装。 */
+    private static final int UNKNOWN_APP_SOURCES_REQ = 1003;
+    /** 在线更新：下载中的 APK 文件名（App 缓存目录，装完即删）。 */
+    private static final String UPDATE_APK_NAME = "Ayu-go-update.apk";
+    // 1.0.153：工作/开机二进制是同一份 DE 文件（DaemonManager.DE_BIN），
+    // BOOT_BIN（/data/local/tmp/Ayu-go）已废弃，不再单独同步一份。
     private static final String BOOT_SCRIPT = "/data/adb/service.d/ayu-go.sh";
     // J9-P2-2：AddServiceActivity 的重启线程完成时置位（成功或失败都置，
     // 值为完成时的时间戳）；onResume 收到就清掉并刷新到最终态。8 秒延时
     // 刷新仍保留作兜底。
     public static volatile long restartCompletedAt = 0;
     // J9-P2-4：开机二进制同步互斥（MainActivity 与 UpgradeReceiver 共用静态
-    // 方法，锁也共用）：已有同步在跑时后来者直接跳过，别两个线程同时 cp 到 BOOT_BIN。
+    // 方法，锁也共用）：已有同步在跑时后来者直接跳过，别两个线程同时解包/写脚本。
     private static final java.util.concurrent.atomic.AtomicBoolean bootSyncRunning =
             new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private volatile DaemonClient client;
+    /** 在线更新（1.0.158）：等用户去开“安装未知应用”时暂存的已下载 APK，回来后继续安装。 */
+    private java.io.File pendingUpdateApk;
     private String rootDir = "";
     private String lastConfigPath = "";
     private Models.Report report;
@@ -295,13 +309,13 @@ public class MainActivity extends Activity {
         btnStatusAction.setOnClickListener(v -> bootstrap());
         // 设置页行：管理目录（1.0.144 起可点改目录，原“配置目录”行已合并进来）/
         // 监督间隔改成弹窗（Miuix 的做法），重新加载配置直接跑 reload。
-        // 三行新功能（1.0.144）：日志自动清理 / 检查更新 / 配置备份与恢复。
+        // 三行新功能（1.0.144）：日志自动清理 / 检查更新 / 配置导出与导入（1.0.156 起备份已移除）。
         findViewById(R.id.settings_root_row).setOnClickListener(v -> showDirDialog());
         findViewById(R.id.settings_interval_row).setOnClickListener(v -> showIntervalDialog());
         findViewById(R.id.settings_reload_row).setOnClickListener(v -> runCmd("reload"));
         findViewById(R.id.settings_log_cleanup_row).setOnClickListener(v -> showLogCleanupDialog());
         findViewById(R.id.settings_check_update_row).setOnClickListener(v -> showCheckUpdateDialog());
-        findViewById(R.id.settings_backup_row).setOnClickListener(v -> showBackupDialog());
+        findViewById(R.id.settings_backup_row).setOnClickListener(v -> showExportImportDialog());
         // root 方式发通知要走这个包的通知权限（Android 13+）：没开就弹一次系统授权，
         // 拒绝了也不再追问，守护进程发通知失败只记日志。
         requestNotificationPermission();
@@ -548,7 +562,10 @@ public class MainActivity extends Activity {
                     ? (alarmDead ? "运行中 · 告警异常" : "运行中") : "已退出");
         }
         if (settingsRootValue != null) {
-            settingsRootValue.setText(root == null || root.isEmpty() ? "—" : root);
+            // 1.0.153：管理目录行只显示文件夹名（如 Ayu-go-app），不写完整路径；
+            // 完整路径仍在改目录弹窗（showDirDialog）里显示。复用 fileNameOf
+            // （取最后一个 / 后面的一段），与配置行“只显示文件名”同款做法。
+            settingsRootValue.setText(fileNameOf(root));
         }
         if (settingsConfigValue != null) {
             // 1.0.102：配置行只显示文件名（叫什么名字就显示什么），不用显示完整路径。
@@ -565,9 +582,9 @@ public class MainActivity extends Activity {
 
     /** 1.0.139：主页“查看日志”入口。守护进程日志路径不写死——先按配置解析，
      *  再回退探查，实在没有才明确提示，不打开一个只会显示“读日志失败”的页面。
-     *  根因（1.0.138）：旧版 daemonLogPath() 只认 <root>/日志/管理器/daemon.log
-     *  这一条路；但守护进程写 daemon.log 的位置由配置决定（Go 的 managerLogDir：
-     *  StorageDir+分类布局 → <StorageDir>/日志/管理器；StorageDir 平铺 →
+     *  根因（1.0.138）：旧版 daemonLogPath() 只认旧日志目录下那一条路；
+     *  但守护进程写 daemon.log 的位置由配置决定（Go 的 managerLogDir：
+     *  StorageDir+分类布局 → <StorageDir>/运行日志/管理器；StorageDir 平铺 →
      *  <StorageDir>；没设 StorageDir 但设了 LogDir → <LogDir>/开机；都没设 →
      *  <Root>/开机）。配置一换目录，写死的那条路就找不到文件，tail 退出非零，
      *  LogActivity 只剩一句含糊的“读日志失败”，用户就觉得“看不了”。点击本身
@@ -607,7 +624,7 @@ public class MainActivity extends Activity {
         }
         String main;
         if ("categorized".equals(storageLayout) && !storageDir.isEmpty()) {
-            main = storageDir + "/日志/管理器/daemon.log";
+            main = storageDir + "/运行日志/管理器/daemon.log";
         } else if (!storageDir.isEmpty()) {
             main = storageDir + "/daemon.log";
         } else if (!logDir.isEmpty()) {
@@ -617,7 +634,7 @@ public class MainActivity extends Activity {
         }
         java.util.ArrayList<String> cands = new java.util.ArrayList<>();
         cands.add(main);
-        cands.add(root + "/日志/管理器/daemon.log");
+        cands.add(root + "/运行日志/管理器/daemon.log");
         cands.add(root + "/daemon.log");
         cands.add(root + "/开机/daemon.log");
         // 去重（主路径可能和某个候选相同），保持顺序。
@@ -2176,7 +2193,7 @@ public class MainActivity extends Activity {
         int depth = 0;
         for (String part : norm.split("/")) if (!part.isEmpty()) depth++;
         if (depth < 2) {
-            toast("管理目录至少要两级，比如 /data/local/tmp/Ayu-go-app");
+            toast("管理目录至少要两级，比如 /data/user_de/0/com.ayugo.manager/Ayu-go-app");
             return;
         }
         if (norm.equals(DaemonManager.stripSlash(rootDir))) {
@@ -2300,23 +2317,12 @@ public class MainActivity extends Activity {
     // ---------- 开机自启 ----------
 
     private String bootScriptText(String root) {
-        return "#!/system/bin/sh\n"
-                + "(\n"
-                + "until [ \"$(getprop sys.boot_completed)\" = \"1\" ]; do sleep 2; done\n"
-                + "sleep 10\n"
-                + "BIN=" + DaemonManager.shellQuote(BOOT_BIN) + "\n"
-                + "if [ -f \"$BIN.last-dir.0.json\" ]; then\n"
-                + "  \"$BIN\" daemon >/dev/null 2>&1\n"
-                + "else\n"
-                + "  \"$BIN\" --dir "
-                + DaemonManager.shellQuote(root) + " daemon >/dev/null 2>&1\n"
-                + "fi\n"
-                + ") >/dev/null 2>&1 &\n"
-                + "exit 0\n";
+        return bootScriptTextStatic(root);
     }
 
-    // 把“记住的目录”写到开机二进制旁边（守护进程自己的机制：<二进制>.last-dir.0.json），
-    // 开机时不带 --dir 也能自动找到目录。文件须 root 所有、0600，守护进程才会认。
+    // 把“记住的目录”写进管理目录（1.0.152：选择文件搬进 Root/运行状态/，
+    // <Root>/运行状态/Ayu-go.last-dir.0.json，不再放开机二进制旁边），
+    // 开机时守护进程靠它发现目录。文件须 root 所有、0600，守护进程才会认。
     // A6-P2-9：用 JSONObject 生成，天然转义控制字符——手拼 JSON 只转义
     // 了 \ 与 "，目录名里的换行会把文件写成非法 JSON，开机自启静默失效。
     private boolean seedBootSelection(String root) {
@@ -2326,18 +2332,25 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             return false;
         }
-        String sel = BOOT_BIN + ".last-dir.0.json";
-        return DaemonManager.runSu("printf '%s' " + DaemonManager.shellQuote(json)
+        String sel = root + "/运行状态/Ayu-go.last-dir.0.json";
+        return DaemonManager.runSu("mkdir -p " + DaemonManager.shellQuote(root + "/运行状态")
+                + " && printf '%s' " + DaemonManager.shellQuote(json)
                 + " > " + DaemonManager.shellQuote(sel)
                 + " && chmod 600 " + DaemonManager.shellQuote(sel), 5) != null
                 && DaemonManager.runSu("test -f " + DaemonManager.shellQuote(sel) + " && echo OK", 5) != null;
     }
 
     private boolean writeBootScript(String root) {
+        return writeBootScriptStatic(this, root);
+    }
+
+    /** 写开机脚本（静态版，供 syncBootBinaryLocked 在 UpgradeReceiver 里
+     *  重写旧脚本时用；实例方法只是它的委托）。 */
+    private static boolean writeBootScriptStatic(Context ctx, String root) {
         try {
-            java.io.File tmp = new java.io.File(getCacheDir(), "ayu-go.sh");
+            java.io.File tmp = new java.io.File(ctx.getCacheDir(), "ayu-go.sh");
             try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
-                fos.write(bootScriptText(root).getBytes("UTF-8"));
+                fos.write(bootScriptTextStatic(root).getBytes("UTF-8"));
             }
             return DaemonManager.runSu("mkdir -p /data/adb/service.d && cp "
                     + DaemonManager.shellQuote(tmp.getAbsolutePath()) + " " + BOOT_SCRIPT
@@ -2348,9 +2361,29 @@ public class MainActivity extends Activity {
         }
     }
 
-    // 1.0.126：开机二进制自动同步。升级 App 不再靠拨开关才刷新 BOOT_BIN：
-    // 开机自启开着时，若 /data/local/tmp/Ayu-go 的版本不是当前版，就用内嵌
-    // 二进制重拷一份（与 setAutostart(true) 同款步骤，拷完再验一次版本）。
+    /** 开机脚本正文（静态版，供 writeBootScriptStatic 用）。 */
+    private static String bootScriptTextStatic(String root) {
+        // 1.0.151：开机脚本恒带 --dir（选择文件已搬进 Root，不再靠
+        // 二进制旁的 last-dir 文件决定带不带 --dir；目录换了 App 会
+        // 重写脚本，--dir 里的目录总是最新的）。
+        return "#!/system/bin/sh\n"
+                + "(\n"
+                + "until [ \"$(getprop sys.boot_completed)\" = \"1\" ]; do sleep 2; done\n"
+                + "sleep 10\n"
+                + "BIN=" + DaemonManager.shellQuote(DaemonManager.DE_BIN) + "\n"
+                + "\"$BIN\" --dir "
+                + DaemonManager.shellQuote(root) + " daemon >/dev/null 2>&1\n"
+                + ") >/dev/null 2>&1 &\n"
+                + "exit 0\n";
+    }
+
+    // 1.0.153：工作/开机二进制是同一份 DE 文件（DaemonManager.DE_BIN），
+    // 不再单独往 /tmp 拷一份开机二进制。同步只做三件事：① 开机脚本还
+    // 指着旧 /tmp 二进制时重写成 DE 二进制（--dir 原样保留），重写成功
+    // 后删旧二进制——UpgradeReceiver 在升级完成时也跑这里，所以用户不
+    // 打开 App、直接重启时脚本已经是新的，旧二进制不会在开机时被拉起；
+    // ② DE 二进制是当前版且 SHA 没变就零开销跳过；③ 否则解包内嵌二进制
+    // （extractBinary 自带版本/标记门与 verifyBin），验过版本后记 SHA。
     // 1.0.129：抽成 MainActivity 与 UpgradeReceiver 共用的静态方法（以 Context
     // 为参数，用 Context 的 SharedPreferences）：升级完成（MY_PACKAGE_REPLACED）
     // 与开机（BOOT_COMPLETED）时不用打开 App 也同步。只在 refreshAutostartState
@@ -2359,7 +2392,7 @@ public class MainActivity extends Activity {
     // J9-P1-2：门改成版本 + SHA256 双认——上次同步的 SHA 还在且文件内容没变
     // 才零开销跳过；被替换/损坏后 SHA 对不上就重同步（仍零 su 检出）。
     // J9-P2-4：并发同步互斥——已有同步在跑时后来者直接跳过，别两个线程
-    // 同时 cp 到 BOOT_BIN。J9-P2-10：后台同步失败只记日志，不弹 toast。
+    // 同时解包/写脚本。J9-P2-10：后台同步失败只记日志，不弹 toast。
     public static void syncBootBinary(Context ctx) {
         if (!bootSyncRunning.compareAndSet(false, true)) return;
         try {
@@ -2369,38 +2402,82 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 从开机脚本内容里解析 --dir 的值（脚本由 bootScriptText 生成，
+     *  --dir 后跟 shellQuote(root)，即单引号括起的路径；单引号本身
+     *  在 shellQuote 里写成 '\''，这里按 shell 单引号规则反转义）。
+     *  解析不到返回空串，调用方跳过重写（不猜目录——猜错了会把开机
+     *  守护进程指到错误的目录）。 */
+    private static String parseBootScriptRoot(String script) {
+        int i = script.indexOf("--dir ");
+        if (i < 0) return "";
+        int pos = i + 6;
+        while (pos < script.length() && script.charAt(pos) == ' ') pos++;
+        if (pos >= script.length() || script.charAt(pos) != '\'') return "";
+        StringBuilder sb = new StringBuilder();
+        pos++; // 跳过开引号
+        while (pos < script.length()) {
+            char c = script.charAt(pos);
+            if (c == '\'') {
+                // '\'' 是 shell 单引号里的转义单引号（一个 ' 字符），继续读；
+                // 否则是闭引号，解析完成。
+                if (pos + 3 < script.length() && script.charAt(pos + 1) == '\\'
+                        && script.charAt(pos + 2) == '\'' && script.charAt(pos + 3) == '\'') {
+                    sb.append('\'');
+                    pos += 4;
+                } else {
+                    return sb.toString();
+                }
+            } else {
+                sb.append(c);
+                pos++;
+            }
+        }
+        return ""; // 没闭合，不完整
+    }
+
+    /** 旧开机脚本的 --dir 换算成新目录：默认旧 Root（/tmp）已搬进 DE，
+     *  改指 FIXED_ROOT；自定义目录原样保留（用户的明确选择）。 */
+    private static String mapLegacyBootRoot(String root) {
+        if ("/data/local/tmp/Ayu-go-app".equals(root)) return DaemonManager.FIXED_ROOT;
+        return root;
+    }
+
     private static void syncBootBinaryLocked(Context ctx) {
         try {
+            String scriptOut = DaemonManager.runSu("test -x " + BOOT_SCRIPT + " && echo OK", 5);
+            if (scriptOut == null || !scriptOut.contains("OK")) return;
+            // 旧脚本还指着 /tmp 二进制：重写成 DE 二进制（--dir 原样保留），
+            // 成功后删旧二进制；重写失败时旧二进制留着——脚本还指着它，
+            // 删了下次开机就拉不起守护进程。
+            String script = DaemonManager.runSu("cat " + DaemonManager.shellQuote(BOOT_SCRIPT), 5);
+            if (script != null && script.contains("/data/local/tmp/Ayu-go")) {
+                String root = parseBootScriptRoot(script);
+                if (root.isEmpty()) {
+                    // --dir 解析不到：不猜目录，跳过重写（旧二进制留着，
+                    // 脚本还能用；下次打开 App 时 refreshAutostartState
+                    // 用已知的 rootDir 重写）。
+                    Log.w(TAG, "开机脚本 --dir 解析不到，跳过重写（旧 /tmp 二进制先留着）");
+                } else if (writeBootScriptStatic(ctx, mapLegacyBootRoot(root))) {
+                    DaemonManager.runSu("rm -f /data/local/tmp/Ayu-go", 5);
+                } else {
+                    Log.w(TAG, "开机脚本重写失败：仍指着旧 /tmp 二进制");
+                }
+            }
             SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             String syncedVersion = prefs.getString("boot_bin_synced_daemon_version", "");
             String syncedSha = prefs.getString("boot_bin_synced_sha256", "");
             if (DaemonManager.VERSION.equals(syncedVersion) && !syncedSha.isEmpty()) {
-                String curSha = DaemonManager.sha256File(new java.io.File(BOOT_BIN));
+                String curSha = DaemonManager.sha256File(new java.io.File(DaemonManager.DE_BIN));
                 if (syncedSha.equals(curSha)) return;
-            }
-            String scriptOut = DaemonManager.runSu("test -x " + BOOT_SCRIPT + " && echo OK", 5);
-            if (scriptOut == null || !scriptOut.contains("OK")) return;
-            String verOut = DaemonManager.runSu(DaemonManager.shellQuote(BOOT_BIN) + " version", 5);
-            if (verOut != null && verOut.contains("Ayu-go " + DaemonManager.VERSION)) {
-                // 已是当前版：版本验过之后才把它的 SHA 记下来，下次门就能认内容，
-                // 不再只认“文件在”。（从 1.0.127/1.0.128 升上来、只记了版本没记
-                // SHA 时也走这里补记。）
-                recordBootBinSynced(prefs);
-                return;
             }
             String bin = DaemonManager.extractBinary(ctx);
             if (bin == null) {
                 Log.w(TAG, "开机二进制同步失败：内嵌二进制解不出来");
                 return;
             }
-            if (DaemonManager.runSu("cp " + DaemonManager.shellQuote(bin) + " " + BOOT_BIN
-                    + " && chmod 755 " + BOOT_BIN, 10) == null) {
-                Log.w(TAG, "开机二进制同步失败：cp 失败");
-                return;
-            }
-            String verOut2 = DaemonManager.runSu(DaemonManager.shellQuote(BOOT_BIN) + " version", 5);
-            if (verOut2 == null || !verOut2.contains("Ayu-go " + DaemonManager.VERSION)) {
-                Log.w(TAG, "开机二进制同步失败：拷完验版本没过");
+            String verOut = DaemonManager.runSu(DaemonManager.shellQuote(bin) + " version", 5);
+            if (verOut == null || !verOut.contains("Ayu-go " + DaemonManager.VERSION)) {
+                Log.w(TAG, "开机二进制同步失败：解出的二进制版本不对");
                 return;
             }
             recordBootBinSynced(prefs);
@@ -2410,10 +2487,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 版本验过之后才记：版本 + 当前 BOOT_BIN 的 SHA256 一起写进 prefs。
+    /** 版本验过之后才记：版本 + 当前 DE 二进制的 SHA256 一起写进 prefs。
      *  SHA 算不出来时只记版本（下次走版本验过路径补记），不记一条假 SHA。 */
     private static void recordBootBinSynced(SharedPreferences prefs) {
-        String sha = DaemonManager.sha256File(new java.io.File(BOOT_BIN));
+        String sha = DaemonManager.sha256File(new java.io.File(DaemonManager.DE_BIN));
         SharedPreferences.Editor ed = prefs.edit()
                 .putString("boot_bin_synced_daemon_version", DaemonManager.VERSION);
         if (sha != null) ed.putString("boot_bin_synced_sha256", sha);
@@ -2426,13 +2503,14 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String out = DaemonManager.runSu(
                     "test -x " + BOOT_SCRIPT + " && echo SCRIPT=1 || echo SCRIPT=0; "
-                    + "test -x " + BOOT_BIN + " && echo BIN=1 || echo BIN=0", 10);
+                    + "test -x " + DaemonManager.DE_BIN + " && echo BIN=1 || echo BIN=0", 10);
             // su 没返回是未知状态，不是“没开”：不动开关，也不把缓存写成 false。
             if (out == null) return;
             boolean script = out.contains("SCRIPT=1");
             boolean bin = out.contains("BIN=1");
             // 开机自启开着时顺手把开机二进制同步到当前版（1.0.126：以前只在拨开关
             // 时拷，升级后 /data/local/tmp/Ayu-go 一直停在旧版，实测曾为 2.1.26）。
+            // 1.0.153：工作/开机二进制是同一份 DE 文件，同步只做版本门与旧脚本重写。
             if (script) syncBootBinary(MainActivity.this);
             UiHelper.runOnUiSafe(this, () -> {
                 prefs().edit().putBoolean("autostart_cached", script).apply();
@@ -2480,13 +2558,12 @@ public class MainActivity extends Activity {
                 if (enable) {
                     String bin = DaemonManager.extractBinary(this);
                     if (bin == null) throw new Exception("内嵌的 Ayu-go 解不出来，请重装 App");
-                    if (DaemonManager.runSu("cp " + DaemonManager.shellQuote(bin) + " " + BOOT_BIN
-                            + " && chmod 755 " + BOOT_BIN, 10) == null) {
-                        throw new Exception("二进制放不进去，请确认已给 App root 权限");
-                    }
-                    String verOut = DaemonManager.runSu(DaemonManager.shellQuote(BOOT_BIN) + " version", 5);
+                    // 1.0.153：解出的二进制就是 DE 开机二进制（同一份），
+                    // 不再往 /tmp 拷；这里只验版本（extractBinary 已验过，
+                    // 再验一次是双保险）。
+                    String verOut = DaemonManager.runSu(DaemonManager.shellQuote(bin) + " version", 5);
                     if (verOut == null || !verOut.contains("Ayu-go " + DaemonManager.VERSION)) {
-                        throw new Exception("放进去的二进制跑不起来或版本不对");
+                        throw new Exception("解出的二进制跑不起来或版本不对");
                     }
                     String root = rootDir.isEmpty() ? DaemonManager.FIXED_ROOT : rootDir;
                     if (!seedBootSelection(root)) throw new Exception("记住的目录写不进去");
@@ -2617,7 +2694,7 @@ public class MainActivity extends Activity {
         runCmd("sched.check", String.valueOf(n));
     }
 
-    // ============ 1.0.144：三行新功能（日志自动清理 / 检查更新 / 配置备份与恢复） ============
+    // ============ 1.0.144：三行新功能（日志自动清理 / 检查更新 / 配置导出与导入） ============
 
     /** 日志自动清理弹窗：开关 + 自定义天数（无说明句、无预设，见预览最终版）。
      *  开关与天数预填报告里的当前设定；没连上守护进程时按守护进程默认（开、30 天）填。
@@ -2727,7 +2804,9 @@ public class MainActivity extends Activity {
     }
 
     /** 检查更新弹窗：先显示“正在检查…”，后台查 GitHub 最新 Release 再换文案。
-     *  有新版才出现 [查看]（外部浏览器打开 release 页）；失败只提示，不留白。 */
+     *  有新版且没被忽略时关掉本弹窗、改弹更新弹窗（更新 / 忽略）；已是最新、
+     *  被忽略过、失败都只在本弹窗里换一行文案。没下到 APK 地址时退回旧的
+     *  [查看]（浏览器打开 release 页），不让更新卡住。 */
     private void showCheckUpdateDialog() {
         android.widget.LinearLayout layout = new android.widget.LinearLayout(this);
         layout.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -2757,18 +2836,26 @@ public class MainActivity extends Activity {
         d.show();
         new Thread(() -> {
             String result = null;
+            String tag = null;
             String url = null;
+            String apkUrl = null;
             String err = null;
             try {
                 org.json.JSONObject latest = fetchLatestRelease();
-                String tag = latest.optString("tag_name", "").trim();
+                tag = latest.optString("tag_name", "").trim();
                 if (tag.startsWith("v") || tag.startsWith("V")) tag = tag.substring(1);
                 String cur = currentAppVersion();
                 if (tag.isEmpty() || cur.isEmpty()) {
                     err = "没读到版本号";
                 } else if (isNewerVersion(tag, cur)) {
-                    result = "发现新版本 " + tag;
-                    url = latest.optString("html_url", "");
+                    if (tag.equals(prefs().getString(IGNORED_UPDATE_KEY, ""))) {
+                        // 忽略过的版：不再弹更新提示，按已是最新处理。
+                        result = "已是最新版本 " + cur;
+                    } else {
+                        result = "发现新版本 " + tag;
+                        url = latest.optString("html_url", "");
+                        apkUrl = apkAssetUrl(latest);
+                    }
                 } else {
                     // 远端版本反而旧（比如装了测试版）：按已是最新处理，别误导用户降级。
                     result = "已是最新版本 " + cur;
@@ -2777,12 +2864,17 @@ public class MainActivity extends Activity {
                 err = e.getMessage();
             }
             final String fResult = result;
+            final String fTag = tag;
             final String fUrl = url;
+            final String fApkUrl = apkUrl;
             final String fErr = err;
             UiHelper.runOnUiSafe(this, () -> {
                 if (!d.isShowing()) return;
                 if (fErr != null) {
                     tv.setText("检查失败，请检查网络");
+                } else if (fApkUrl != null && !fApkUrl.isEmpty()) {
+                    d.dismiss();
+                    showUpdateDialog(fTag, fApkUrl);
                 } else {
                     tv.setText(fResult);
                     if (fUrl != null && !fUrl.isEmpty()) {
@@ -2794,6 +2886,224 @@ public class MainActivity extends Activity {
                     }
                 }
             });
+        }).start();
+    }
+
+    /** 从 releases/latest 的 assets 里找 Ayu-go-native.apk 的下载地址；
+     *  找不到返回 ""（调用方退回 [查看]，不当作可下载的更新）。 */
+    private static String apkAssetUrl(org.json.JSONObject latest) {
+        try {
+            org.json.JSONArray assets = latest.optJSONArray("assets");
+            if (assets == null) return "";
+            for (int i = 0; i < assets.length(); i++) {
+                org.json.JSONObject a = assets.optJSONObject(i);
+                if (a == null) continue;
+                if ("Ayu-go-native.apk".equals(a.optString("name", ""))) {
+                    return a.optString("browser_download_url", "");
+                }
+            }
+        } catch (Exception e) {
+            // 解析失败就当没有下载地址，别因为一个字段坏了整个检查。
+        }
+        return "";
+    }
+
+    /** 在线更新弹窗（1.0.158）：标题 + 一行短文案，更新 / 忽略两个同色按钮并排。
+     *  更新：下载 APK 再走 PackageInstaller 安装；忽略：记下这个版本，下次不再提示。 */
+    private void showUpdateDialog(final String tag, final String apkUrl) {
+        android.widget.LinearLayout layout = new android.widget.LinearLayout(this);
+        layout.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = dp(20);
+        layout.setPadding(pad, dp(8), pad, dp(4));
+        android.widget.TextView tv = new android.widget.TextView(this);
+        tv.setText("是否下载并安装更新？");
+        tv.setTextSize(15);
+        tv.setTextColor(getColor(R.color.text_primary));
+        layout.addView(tv);
+        android.widget.Button updateBtn = chipButton("更新", null);
+        android.widget.Button ignoreBtn = chipButton("忽略", null);
+        android.widget.LinearLayout btnRow = new android.widget.LinearLayout(this);
+        btnRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        android.widget.LinearLayout.LayoutParams updateLp =
+                new android.widget.LinearLayout.LayoutParams(0, dp(48), 1);
+        updateLp.rightMargin = dp(6);
+        updateBtn.setLayoutParams(updateLp);
+        android.widget.LinearLayout.LayoutParams ignoreLp =
+                new android.widget.LinearLayout.LayoutParams(0, dp(48), 1);
+        ignoreLp.leftMargin = dp(6);
+        ignoreBtn.setLayoutParams(ignoreLp);
+        btnRow.addView(updateBtn);
+        btnRow.addView(ignoreBtn);
+        android.widget.LinearLayout.LayoutParams rowLp =
+                new android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
+        rowLp.topMargin = dp(12);
+        btnRow.setLayoutParams(rowLp);
+        layout.addView(btnRow);
+        final AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("发现新版本 v" + tag)
+                .setView(layout)
+                .create();
+        UiHelper.blurBehind(this, d);
+        if (d.getWindow() != null) d.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
+        updateBtn.setOnClickListener(v -> {
+            d.dismiss();
+            startUpdateDownload(tag, apkUrl);
+        });
+        ignoreBtn.setOnClickListener(v -> {
+            prefs().edit().putString(IGNORED_UPDATE_KEY, tag).apply();
+            d.dismiss();
+            toast("已忽略 v" + tag);
+        });
+        d.show();
+    }
+
+    /** 下载新版 APK（1.0.158）：HttpURLConnection 拉 browser_download_url
+     *  （GitHub 会 302 到文件直链，默认跟随跳转），存到 App 缓存目录；
+     *  进度条 + 百分比，取消就断开并删掉未下完的文件。下完走安装。 */
+    private void startUpdateDownload(final String tag, final String apkUrl) {
+        final java.io.File apkFile = new java.io.File(getCacheDir(), UPDATE_APK_NAME);
+        android.widget.LinearLayout layout = new android.widget.LinearLayout(this);
+        layout.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = dp(20);
+        layout.setPadding(pad, dp(12), pad, dp(4));
+        final android.widget.TextView tv = new android.widget.TextView(this);
+        tv.setText("正在下载 v" + tag + "…");
+        tv.setTextSize(15);
+        tv.setTextColor(getColor(R.color.text_primary));
+        layout.addView(tv);
+        final android.widget.ProgressBar bar = new android.widget.ProgressBar(
+                this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        android.widget.LinearLayout.LayoutParams barLp =
+                new android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT, dp(6));
+        barLp.topMargin = dp(12);
+        bar.setLayoutParams(barLp);
+        layout.addView(bar);
+        final android.widget.Button cancelBtn = chipButton("取消", null);
+        android.widget.LinearLayout.LayoutParams cancelLp =
+                new android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, dp(48));
+        cancelLp.topMargin = dp(12);
+        cancelBtn.setLayoutParams(cancelLp);
+        layout.addView(cancelBtn);
+        final AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("下载更新")
+                .setView(layout)
+                .setCancelable(false)
+                .create();
+        UiHelper.blurBehind(this, d);
+        if (d.getWindow() != null) d.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
+        final java.net.HttpURLConnection[] connHolder = new java.net.HttpURLConnection[1];
+        final boolean[] cancelled = new boolean[]{false};
+        cancelBtn.setOnClickListener(v -> {
+            cancelled[0] = true;
+            if (connHolder[0] != null) connHolder[0].disconnect();
+            d.dismiss();
+            apkFile.delete();
+            toast("已取消下载");
+        });
+        d.show();
+        new Thread(() -> {
+            try {
+                java.net.URL url = new java.net.URL(apkUrl);
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) url.openConnection();
+                connHolder[0] = c;
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(30000);
+                c.setRequestMethod("GET");
+                c.setInstanceFollowRedirects(true);
+                c.setRequestProperty("User-Agent", "Ayu-go");
+                int code = c.getResponseCode();
+                if (code != 200) throw new Exception("下载返回 " + code);
+                long total = c.getContentLengthLong();
+                java.io.InputStream in = c.getInputStream();
+                java.io.FileOutputStream out = new java.io.FileOutputStream(apkFile);
+                byte[] buf = new byte[65536];
+                int n;
+                long done = 0;
+                while ((n = in.read(buf)) > 0) {
+                    if (cancelled[0]) { in.close(); out.close(); return; }
+                    out.write(buf, 0, n);
+                    done += n;
+                    if (total > 0) {
+                        final int pct = (int) (done * 100 / total);
+                        UiHelper.runOnUiSafe(this, () -> {
+                            bar.setProgress(pct);
+                            tv.setText("正在下载 v" + tag + " " + pct + "%");
+                        });
+                    }
+                }
+                in.close();
+                out.close();
+                if (cancelled[0]) return;
+                UiHelper.runOnUiSafe(this, () -> {
+                    if (!d.isShowing()) return;
+                    d.dismiss();
+                    installUpdate(apkFile);
+                });
+            } catch (Exception e) {
+                if (cancelled[0]) return;
+                apkFile.delete();
+                UiHelper.runOnUiSafe(this, () -> {
+                    if (d.isShowing()) d.dismiss();
+                    toast("下载失败，请检查网络");
+                });
+            }
+        }).start();
+    }
+
+    /** 安装已下载的 APK（1.0.158）：走 PackageInstaller（系统自带安装确认界面），
+     *  不用 FileProvider / 不用 AndroidX。没开“安装未知应用”时先带用户去系统
+     *  设置里开，回来后再继续装。 */
+    private void installUpdate(java.io.File apkFile) {
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            pendingUpdateApk = apkFile;
+            toast("请先允许 Ayu-go 安装未知应用");
+            try {
+                Intent intent = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+                intent.setData(android.net.Uri.parse("package:" + getPackageName()));
+                startActivityForResult(intent, UNKNOWN_APP_SOURCES_REQ);
+            } catch (Exception e) {
+                toast("打不开设置页，请在系统设置里允许 Ayu-go 安装未知应用");
+            }
+            return;
+        }
+        doInstallUpdate(apkFile);
+    }
+
+    /** 把 APK 字节写进 PackageInstaller 会话并提交（1.0.158）。
+     *  系统随后弹安装确认界面；结果回执到 InstallReceiver。 */
+    private void doInstallUpdate(final java.io.File apkFile) {
+        new Thread(() -> {
+            android.content.pm.PackageInstaller installer = getPackageManager().getPackageInstaller();
+            android.content.pm.PackageInstaller.Session session = null;
+            try {
+                android.content.pm.PackageInstaller.SessionParams params =
+                        new android.content.pm.PackageInstaller.SessionParams(
+                                android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                int sessionId = installer.createSession(params);
+                session = installer.openSession(sessionId);
+                java.io.InputStream in = new java.io.FileInputStream(apkFile);
+                java.io.OutputStream out = session.openWrite("package", 0, apkFile.length());
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                session.fsync(out);
+                in.close();
+                out.close();
+                Intent intent = new Intent(this, InstallReceiver.class);
+                android.app.PendingIntent pi = android.app.PendingIntent.getBroadcast(
+                        this, sessionId, intent,
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_MUTABLE);
+                session.commit(pi.getIntentSender());
+                session.close();
+            } catch (Exception e) {
+                if (session != null) session.abandon();
+                UiHelper.runOnUiSafe(this, () -> toast("安装失败：" + e.getMessage()));
+            }
         }).start();
     }
 
@@ -2851,137 +3161,37 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 配置备份与恢复弹窗：立即备份按钮 + 备份列表（每份：文件名 + 时间，
-     *  [恢复这份] / [删除]）。恢复与删除都要确认弹窗；恢复确认写明会覆盖当前配置。
-     *  打开时先读备份列表（config.backups），列表为空显示“暂无备份”。 */
-    private void showBackupDialog() {
+    /** 配置导出与导入弹窗（1.0.156，备份功能已移除）：
+     *  紧凑卡片：标题 + 导出配置 / 导入配置两个同色等宽按钮并排居中，
+     *  右下角纯文字“关闭”。没有提示文字、没有备份列表。 */
+    private void showExportImportDialog() {
         android.widget.LinearLayout layout = new android.widget.LinearLayout(this);
         layout.setOrientation(android.widget.LinearLayout.VERTICAL);
         int pad = dp(20);
         layout.setPadding(pad, dp(8), pad, dp(4));
-        android.widget.Button backupBtn = chipButton("立即备份", v -> doConfigBackup());
-        android.widget.LinearLayout.LayoutParams btnLp =
-                new android.widget.LinearLayout.LayoutParams(
-                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
-        backupBtn.setLayoutParams(btnLp);
-        layout.addView(backupBtn);
-        final android.widget.LinearLayout listContainer = new android.widget.LinearLayout(this);
-        listContainer.setOrientation(android.widget.LinearLayout.VERTICAL);
-        android.widget.LinearLayout.LayoutParams listLp =
-                new android.widget.LinearLayout.LayoutParams(
-                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
-                        android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
-        listLp.topMargin = dp(12);
-        layout.addView(listContainer, listLp);
+        android.widget.Button exportBtn = chipButton("导出配置", v -> launchExportConfig());
+        android.widget.Button importBtn = chipButton("导入配置", v -> launchImportConfig());
+        android.widget.LinearLayout btnRow = new android.widget.LinearLayout(this);
+        btnRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        android.widget.LinearLayout.LayoutParams exportLp =
+                new android.widget.LinearLayout.LayoutParams(0, dp(48), 1);
+        exportLp.rightMargin = dp(6);
+        exportBtn.setLayoutParams(exportLp);
+        android.widget.LinearLayout.LayoutParams importLp =
+                new android.widget.LinearLayout.LayoutParams(0, dp(48), 1);
+        importLp.leftMargin = dp(6);
+        importBtn.setLayoutParams(importLp);
+        btnRow.addView(exportBtn);
+        btnRow.addView(importBtn);
+        layout.addView(btnRow);
         AlertDialog d = new AlertDialog.Builder(this)
-                .setTitle("配置备份与恢复")
+                .setTitle("配置导出与导入")
                 .setView(layout)
                 .setNegativeButton("关闭", null)
                 .create();
-        UiHelper.blurBehind(this, d);
+        UiHelper.blurBehind(this, d, null);
         if (d.getWindow() != null) d.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
-        // 1.0.145：dismiss 监听只能留一个——这里同时做两件事（置空容器 + 清模糊）。
-        // blurBehind 靠 setOnDismissListener 清 RenderEffect，二次调用会覆盖它，
-        // 关弹窗后模糊不清、整页一直糊着（1.0.144 真机反馈）。
-        d.setOnDismissListener(dlg -> {
-            backupListContainer = null;
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
-                getWindow().getDecorView().setRenderEffect(null);
-            }
-        });
         d.show();
-        // 备份列表由对话框自己刷新：备份/恢复/删除后都重读一遍。
-        backupListContainer = listContainer;
-        loadBackups();
-    }
-
-    // 备份弹窗里的列表容器（弹窗关掉就置空，免得后台线程往已关的弹窗里写）。
-    private android.widget.LinearLayout backupListContainer;
-
-    /** 读备份列表并画进弹窗（后台读，主线程画）。 */
-    private void loadBackups() {
-        final android.widget.LinearLayout container = backupListContainer;
-        if (container == null) return;
-        DaemonClient c = client;
-        if (c == null) {
-            renderBackupList(container, null, "守护进程还没连上");
-            return;
-        }
-        renderBackupList(container, null, "正在读取…");
-        new Thread(() -> {
-            try {
-                org.json.JSONObject resp = c.cmdFull("config.backups", null);
-                org.json.JSONArray arr = resp.optJSONArray("data");
-                java.util.List<org.json.JSONObject> list = new java.util.ArrayList<>();
-                if (arr != null) {
-                    for (int i = 0; i < arr.length(); i++) {
-                        org.json.JSONObject o = arr.optJSONObject(i);
-                        if (o != null) list.add(o);
-                    }
-                }
-                UiHelper.runOnUiSafe(this, () -> renderBackupList(backupListContainer, list, null));
-            } catch (Exception e) {
-                UiHelper.runOnUiSafe(this, () -> renderBackupList(backupListContainer, null, "读取失败"));
-            }
-        }).start();
-    }
-
-    /** 把备份列表画进弹窗容器：空列表显示“暂无备份”；每份一行（文件名 + 时间，
-     *  [恢复这份] / [删除]）。container 为空（弹窗已关）时什么都不做。 */
-    private void renderBackupList(android.widget.LinearLayout container,
-            java.util.List<org.json.JSONObject> list, String status) {
-        if (container == null) return;
-        container.removeAllViews();
-        if (status != null) {
-            android.widget.TextView tv = new android.widget.TextView(this);
-            tv.setText(status);
-            tv.setTextSize(13);
-            tv.setTextColor(getColor(R.color.text_secondary));
-            container.addView(tv);
-            return;
-        }
-        if (list == null || list.isEmpty()) {
-            android.widget.TextView tv = new android.widget.TextView(this);
-            tv.setText("暂无备份");
-            tv.setTextSize(13);
-            tv.setTextColor(getColor(R.color.text_secondary));
-            container.addView(tv);
-            return;
-        }
-        for (org.json.JSONObject o : list) {
-            final String name = o.optString("name", "");
-            long time = o.optLong("time", 0);
-            android.widget.LinearLayout row = new android.widget.LinearLayout(this);
-            row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            android.widget.LinearLayout.LayoutParams rowLp =
-                    new android.widget.LinearLayout.LayoutParams(
-                            android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
-                            android.widget.LinearLayout.LayoutParams.WRAP_CONTENT);
-            rowLp.topMargin = dp(8);
-            row.setLayoutParams(rowLp);
-            android.widget.LinearLayout info = new android.widget.LinearLayout(this);
-            info.setOrientation(android.widget.LinearLayout.VERTICAL);
-            info.setLayoutParams(new android.widget.LinearLayout.LayoutParams(0,
-                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-            android.widget.TextView nameTv = new android.widget.TextView(this);
-            nameTv.setText(name);
-            nameTv.setTextSize(13);
-            nameTv.setTypeface(android.graphics.Typeface.MONOSPACE);
-            nameTv.setTextColor(getColor(R.color.text_primary));
-            nameTv.setSingleLine(true);
-            nameTv.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-            info.addView(nameTv);
-            android.widget.TextView timeTv = new android.widget.TextView(this);
-            timeTv.setText(Models.fmtTime(time));
-            timeTv.setTextSize(12);
-            timeTv.setTextColor(getColor(R.color.text_secondary));
-            info.addView(timeTv);
-            row.addView(info);
-            row.addView(chipButton("恢复这份", v -> confirmRestoreBackup(name)));
-            row.addView(chipButton("删除", v -> confirmDeleteBackup(name)));
-            container.addView(row);
-        }
     }
 
     /** 弹窗里用的小按钮（bg_chip 底，48dp 高，复用 smallButton 的样式，不另造）。 */
@@ -3004,74 +3214,166 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    /** 立即备份一份当前配置，完了重读列表。 */
-    private void doConfigBackup() {
+    // ---------- 导出配置（1.0.156 新增） ----------
+
+    /** 打开系统保存选择器，让用户挑导出位置与文件名。
+     *  默认文件名带时间戳（ayu-YYYYMMDD-HHmmss.json，与旧备份同格式），
+     *  免得反复导出盖掉上一份；用户可在选择器里改名。
+     *  ACTION_CREATE_DOCUMENT 不用额外权限（系统选择器给临时写权限），
+     *  选完在 onActivityResult 里处理。 */
+    private void launchExportConfig() {
+        DaemonClient c = client;
+        if (c == null) { toast("守护进程还没连上"); return; }
+        String fileName = "ayu-" + new java.text.SimpleDateFormat(
+                "yyyyMMdd-HHmmss", java.util.Locale.US).format(new java.util.Date()) + ".json";
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        intent.putExtra(Intent.EXTRA_TITLE, fileName);
+        try {
+            startActivityForResult(intent, EXPORT_CONFIG_REQ);
+        } catch (Exception e) {
+            toast("打不开保存选择器");
+        }
+    }
+
+    /** 问守护进程要当前正在跑的配置（config.export，live 快照），
+     *  写进用户在保存选择器里挑的 URI。写完 toast 成功/失败。 */
+    private void doExportConfig(android.net.Uri uri) {
         DaemonClient c = client;
         if (c == null) { toast("守护进程还没连上"); return; }
         new Thread(() -> {
             try {
-                c.cmd("config.backup");
-                UiHelper.runOnUiSafe(this, () -> {
-                    toast("已备份");
-                    loadBackups();
-                });
+                org.json.JSONObject resp = c.cmdFull("config.export", null);
+                org.json.JSONObject cfg = resp.optJSONObject("data");
+                if (cfg == null) throw new Exception("守护进程没有返回配置");
+                try (java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
+                    if (out == null) throw new Exception("打不开保存位置");
+                    out.write(cfg.toString(2).getBytes("UTF-8"));
+                }
+                UiHelper.runOnUiSafe(this, () -> toast("已导出配置"));
             } catch (Exception e) {
-                UiHelper.runOnUiSafe(this, () -> toast("失败：" + e.getMessage()));
+                UiHelper.runOnUiSafe(this, () -> toast("导出失败：" + e.getMessage()));
             }
         }).start();
     }
 
-    /** 恢复确认：写明会覆盖当前配置。恢复完重读列表 + 刷新报告（配置可能变了）。 */
-    private void confirmRestoreBackup(String name) {
+    // ---------- 导入配置（1.0.153 起合进“配置导出与导入”弹窗） ----------
+
+    /** 打开系统文件选择器，让用户挑一份 .json 配置文件。ACTION_OPEN_DOCUMENT
+     *  不用额外权限（系统选择器给临时读权限），选完在 onActivityResult 里处理。 */
+    private void launchImportConfig() {
+        DaemonClient c = client;
+        if (c == null) { toast("守护进程还没连上"); return; }
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain"});
+        try {
+            startActivityForResult(intent, IMPORT_CONFIG_REQ);
+        } catch (Exception e) {
+            toast("打不开文件选择器");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == UNKNOWN_APP_SOURCES_REQ) {
+            // 在线更新（1.0.158）：从“安装未知应用”设置页回来；已允许就继续装，
+            // 没开就取消这次更新（下次点更新会重新下载）。
+            if (getPackageManager().canRequestPackageInstalls()
+                    && pendingUpdateApk != null && pendingUpdateApk.exists()) {
+                doInstallUpdate(pendingUpdateApk);
+            } else {
+                toast("没有允许安装未知应用，更新已取消");
+            }
+            pendingUpdateApk = null;
+            return;
+        }
+        if (requestCode != IMPORT_CONFIG_REQ && requestCode != EXPORT_CONFIG_REQ) return;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        final android.net.Uri uri = data.getData();
+        if (requestCode == EXPORT_CONFIG_REQ) {
+            doExportConfig(uri);
+            return;
+        }
+        new Thread(() -> {
+            String content = readTextFromUri(uri);
+            if (content == null) {
+                UiHelper.runOnUiSafe(this, () -> toast("读不到这个文件"));
+                return;
+            }
+            final JSONObject cfg;
+            try {
+                cfg = new JSONObject(content);
+            } catch (Exception e) {
+                UiHelper.runOnUiSafe(this, () -> toast("这个文件不是合法的配置文件"));
+                return;
+            }
+            final String fileName = displayNameOfUri(uri);
+            UiHelper.runOnUiSafe(this, () -> confirmImportConfig(fileName, cfg));
+        }).start();
+    }
+
+    /** 从 content:// URI 读全文（配置文件很小；超过 1MB 就拒绝，
+     *  防误选大文件把内存撑爆）。读不到返回 null。 */
+    private String readTextFromUri(android.net.Uri uri) {
+        try (java.io.InputStream in = getContentResolver().openInputStream(uri);
+             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            if (in == null) return null;
+            byte[] buf = new byte[65536];
+            int n;
+            long total = 0;
+            while ((n = in.read(buf)) > 0) {
+                total += n;
+                if (total > (1 << 20)) return null;
+                out.write(buf, 0, n);
+            }
+            return out.toString("UTF-8");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** content:// URI 的显示文件名（OpenableColumns.DISPLAY_NAME）；
+     *  查不到时用“这份配置”兜底。 */
+    private String displayNameOfUri(android.net.Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri,
+                new String[]{android.provider.OpenableColumns.DISPLAY_NAME},
+                null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String name = c.getString(0);
+                if (name != null && !name.isEmpty()) return name;
+            }
+        } catch (Exception ignored) {}
+        return "这份配置";
+    }
+
+    /** 导入确认：写明会覆盖当前配置。导入完刷新报告（配置可能变了）。
+     *  嵌在导出导入弹窗里开的确认框，不单独调 blurBehind。 */
+    private void confirmImportConfig(String fileName, JSONObject cfg) {
         AlertDialog d = new AlertDialog.Builder(this)
-                .setMessage("恢复这份备份会覆盖当前配置，确定恢复吗？")
-                .setPositiveButton("恢复", (dlg, w) -> doRestoreBackup(name))
+                .setMessage("导入" + fileName + "会覆盖当前配置，确定导入吗？")
+                .setPositiveButton("导入", (dlg, w) -> doImportConfig(cfg))
                 .setNegativeButton("取消", null)
                 .create();
-        // 1.0.146：嵌在备份弹窗里开的确认框，不再单独调 blurBehind——
-        // 父弹窗已经把背后模糊了；这里再设的话，确认框一关就把父弹窗的
-        // 模糊也清掉（1.0.144 备份弹窗糊住的反向问题）。
         if (d.getWindow() != null) d.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
         d.show();
     }
 
-    private void doRestoreBackup(String name) {
+    /** 发给守护进程 config.import：守护进程先校验、再归一化（缺/旧的
+     *  storage_layout/storage_dir 按当前 Root 补全）、替换 ayu.json 并重载；
+     *  不合法时守护进程拒绝，当前配置不动（见 Go 侧 importConfig）。 */
+    private void doImportConfig(JSONObject cfg) {
         DaemonClient c = client;
         if (c == null) { toast("守护进程还没连上"); return; }
         new Thread(() -> {
             try {
-                c.cmd("config.restore", name);
+                c.cmdData("config.import", cfg);
                 UiHelper.runOnUiSafe(this, () -> {
-                    toast("已恢复配置");
-                    loadBackups();
+                    toast("已导入配置");
                     refreshReport(false);
-                });
-            } catch (Exception e) {
-                UiHelper.runOnUiSafe(this, () -> toast("失败：" + e.getMessage()));
-            }
-        }).start();
-    }
-
-    private void confirmDeleteBackup(String name) {
-        AlertDialog d = new AlertDialog.Builder(this)
-                .setMessage("确定删除这份备份吗？")
-                .setPositiveButton("删除", (dlg, w) -> doDeleteBackup(name))
-                .setNegativeButton("取消", null)
-                .create();
-        // 1.0.146：同 confirmRestoreBackup，嵌套确认框不单独 blurBehind。
-        if (d.getWindow() != null) d.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
-        d.show();
-    }
-
-    private void doDeleteBackup(String name) {
-        DaemonClient c = client;
-        if (c == null) { toast("守护进程还没连上"); return; }
-        new Thread(() -> {
-            try {
-                c.cmd("config.backup.del", name);
-                UiHelper.runOnUiSafe(this, () -> {
-                    toast("已删除备份");
-                    loadBackups();
                 });
             } catch (Exception e) {
                 UiHelper.runOnUiSafe(this, () -> toast("失败：" + e.getMessage()));

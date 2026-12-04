@@ -109,18 +109,25 @@ type Daemon struct {
 	boot        time.Time
 	sysBoot     time.Time // 系统开机时间（/proc/stat btime），boot@ 任务的基线
 	wake        chan struct{}
-	lg          *log.Logger
-	logMu       sync.Mutex        // serializes logger file replacement, separate from cfg
-	alerts      map[string]string // GaveUp 持久告警：服务 ID → 时间+原因
+	// 卸载看门（1.0.147）：uninstallCh 是 inotify 信号（buffered 1），
+	// uninstalling 一旦立起来，saveState 与一切新启动（服务/开机
+	// 序列/任务）都停掉，删完的文件不会再长出来；taskProcs 记在跑
+	// 任务的 shell PID（组首），卸载清理直接按组杀。三个字段都由 mu 保护。
+	uninstallCh  chan struct{}
+	uninstalling bool
+	taskProcs    map[string]int
+	lg           *log.Logger
+	logMu        sync.Mutex        // serializes logger file replacement, separate from cfg
+	alerts       map[string]string // GaveUp 持久告警：服务 ID → 时间+原因
 
-	lastState     []byte
-	lastStatePath string
-	logFile       *os.File
-	wakeErrLast   time.Time
-	eventsErr     string // 上一次进程退出监听失败的报错；只在变化时记日志
-	alarmErrLast  string // 上一次唤醒闹钟布防失败的报错；只在变化时记日志
-	alarmDead     bool   // 唤醒闹钟已死（loop 连续 5 次失败退出，或创建/重建失败）；report() 暴露（A7-P2-29）
-	lastLogCleanupUnix int64 // 上次日志自动清理时间（秒，1.0.144 起；mu 保护，state 持久化）
+	lastState          []byte
+	lastStatePath      string
+	logFile            *os.File
+	wakeErrLast        time.Time
+	eventsErr          string // 上一次进程退出监听失败的报错；只在变化时记日志
+	alarmErrLast       string // 上一次唤醒闹钟布防失败的报错；只在变化时记日志
+	alarmDead          bool   // 唤醒闹钟已死（loop 连续 5 次失败退出，或创建/重建失败）；report() 暴露（A7-P2-29）
+	lastLogCleanupUnix int64  // 上次日志自动清理时间（秒，1.0.144 起；mu 保护，state 持久化）
 
 	// Test seams for the boot sequence; nil/zero in production.
 	bootStartFn   func(id string) (string, error)
@@ -144,21 +151,23 @@ func newDaemon(p Paths) (*Daemon, error) {
 		sysBoot = time.Now()
 	}
 	d := &Daemon{
-		paths:      p,
-		procs:      map[string]procInfo{},
-		children:   map[string]procInfo{},
-		discovered: map[string][]procInfo{},
-		portOwn:    map[string]portOwnEntry{},
-		desired:    map[string]bool{},
-		bootDone:   map[string]bool{},
-		exits:      map[string]string{},
-		rst:        map[string]*restartInfo{},
-		tstate:     map[string]TaskState{},
-		running:    map[string]bool{},
-		boot:       time.Now(),
-		sysBoot:    sysBoot,
-		wake:       make(chan struct{}, 1),
-		alerts:     map[string]string{},
+		paths:       p,
+		procs:       map[string]procInfo{},
+		children:    map[string]procInfo{},
+		discovered:  map[string][]procInfo{},
+		portOwn:     map[string]portOwnEntry{},
+		desired:     map[string]bool{},
+		bootDone:    map[string]bool{},
+		exits:       map[string]string{},
+		rst:         map[string]*restartInfo{},
+		tstate:      map[string]TaskState{},
+		running:     map[string]bool{},
+		boot:        time.Now(),
+		sysBoot:     sysBoot,
+		wake:        make(chan struct{}, 1),
+		uninstallCh: make(chan struct{}, 1),
+		taskProcs:   map[string]int{},
+		alerts:      map[string]string{},
 	}
 	d.lg = log.New(os.Stderr, "", log.LstdFlags)
 	if sysBootUnknown {
@@ -381,10 +390,24 @@ func (d *Daemon) currentStateFile() stateFile {
 	return st
 }
 
+// isUninstalling 报告卸载清理是否已开始（进行中或已完成）。
+func (d *Daemon) isUninstalling() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.uninstalling
+}
+
 func (d *Daemon) saveState() {
 	d.stMu.Lock()
 	defer d.stMu.Unlock()
 	d.mu.Lock()
+	// 卸载清理一旦开始就不再写状态：守护进程正在退出收尾，写状态
+	// 没有意义；在途任务的 finishTask、stopSvc 的收尾 saveState
+	// 也一样压住。
+	if d.uninstalling {
+		d.mu.Unlock()
+		return
+	}
 	st := d.currentStateFile()
 	storageDir := d.cfg.StorageDir
 	d.mu.Unlock()
@@ -520,6 +543,23 @@ func runDaemon(p Paths) error {
 	// 先补 PATH：经 su/开机脚本拉起时没有 PREFIX，不补服务就找不到
 	// node 这类 Termux 里的命令（exit status 127）。
 	ensureBinPath()
+	// 启动自检（1.0.147）：App 数据目录已经没了 = App 已卸载，
+	// 在建任何东西（监听、启动目录、mainLoop、bootSequence）之前
+	// 直接走清理并 return，不拉服务。
+	if isAppDataDirGone() {
+		return runStartupUninstall(p)
+	}
+	// 1.0.153：DE 迁移（默认 Root /tmp → App 设备加密区），在建
+	// 监听/读配置/开日志之前跑一次；best-effort，失败不拦启动。
+	// 必须在 migrateLayout152 与 net.Listen 之前：Root 变了，
+	// 布局迁移与 socket 名（由 Root 算）都要跟新 Root 走。
+	migrateDE153(&p)
+	// 1.0.156：删掉旧版留下的 <Root>/备份 目录（备份功能已移除，
+	// 改成配置导出与导入）；只删 Root 里那个确切目录，别的不动。
+	removeLegacyConfigBackups(p)
+	// 1.0.152：布局迁移（日志目录改名 + 边车文件进运行状态），
+	// 在建监听/读配置/开日志之前跑一次；best-effort，失败不拦启动。
+	migrateLayout152(p)
 	listener, err := net.Listen("unix", p.Sock())
 	if err != nil {
 		return fmt.Errorf("已有管理实例或管理端口不可用，未启动服务: %w", err)
@@ -554,11 +594,24 @@ func runDaemon(p Paths) error {
 		return err
 	}
 	defer d.closeManagerLog()
+	// 竞态补查：自检与建 Daemon 之间 App 刚被卸载时，watch 还没建、
+	// 不会再有事件；这里再 stat 一次，命中就地清理后 return。
+	if isAppDataDirGone() {
+		d.performUninstallCleanup("startup")
+		return nil
+	}
+	// 卸载看门（1.0.147）：盯 /data/data，事件驱动、零稳态开销。
+	// 建不起来（没 /data/data、fd 失败）只记 warning，守护进程主
+	// 功能照常跑，卸载清理退回“下次启动自检”兜底。
+	watcher, werr := newUninstallWatcher(uninstallAppDataParentDir, d.uninstallCh)
+	if werr != nil {
+		d.lg.Printf("卸载看门启动失败（App 卸载后需手动清理）: %v", werr)
+	} else {
+		defer watcher.Close()
+	}
 	// A6-P1-3：启动日志里打一行 token 文件实际路径（只写路径，不写值），
 	// 方便与 App 的 NotifyReceiver 读到的位置核对。
-	if tp, err := notifyTokenPath(); err == nil {
-		d.lg.Printf("通知 token 文件：%s", tp)
-	}
+	d.lg.Printf("通知 token 文件：%s", notifyTokenPathFor(p.Root))
 	// Upgrade known flat unified instances under the exclusive instance lock.
 	if cfg := d.snapshot(); cfg.StorageDir != "" && cfg.StorageLayout == "" {
 		if response := d.cmdSetStorage(Request{Cmd: "storage.set", Args: []string{cfg.StorageDir}}); !response.OK {
@@ -574,6 +627,9 @@ func runDaemon(p Paths) error {
 	if err := rememberDirectory(p); err != nil {
 		d.lg.Printf("目录记录保存失败: %v", err)
 	}
+	// 1.0.152：选择文件等边车已搬进 Root/运行状态/，顺手删掉二进制旁的旧版
+	// 遗留文件（best-effort；卸载清理还会再收一遍）。
+	removeLegacySideFiles(p)
 	// 唤醒锁探测必须在 mainLoop/bootSequence 启动之前做：探测走引用
 	// 计数的 acquire/release，若在任务执行期间探测、直接写
 	// wake_unlock，会把任务正持有的同名内核锁解掉。
@@ -586,6 +642,12 @@ func runDaemon(p Paths) error {
 	if fs := freezerState(); fs != "" {
 		d.lg.Printf("进程冻结状态: %s", fs)
 	}
+	// 1.0.157：启动认领（adoption bug）——冷启动时 procs 记录为空，
+	// 监督器认不出已在运行的自启服务，会反复重拉并撞端口守卫。
+	// 先于 mainLoop/bootSequence 认领已在运行的实例（只进
+	// discovered 缓存），bootSequence 的 startSvc 随后会看到
+	// “已在运行”而不重复拉起。
+	d.adoptRunningAtStartup()
 	d.opsWG.Add(1)
 	go func() {
 		defer d.opsWG.Done()
@@ -614,6 +676,12 @@ func runDaemon(p Paths) error {
 	// 状态与实际进程脱节（重复拉起 / 停了又起）。超时则先 saveState
 	// 再退出，未完成的登记已尽量落盘。
 	d.waitInFlightOps(10 * time.Second)
+	if d.isUninstalling() {
+		// 卸载清理已在主循环里同步做完、文件已删：这里绝不能再
+		// saveState，否则状态文件会把刚删掉的配置根重建出来。
+		d.lg.Printf("守护进程退出（App 已卸载，清理已完成）")
+		return err
+	}
 	d.saveState()
 	d.lg.Printf("守护进程退出（受管服务继续运行）")
 	return err
@@ -891,14 +959,10 @@ func (d *Daemon) dispatch(r Request) Response {
 		return d.cmdCleanupLogsNow(r)
 	case "logs.cleanup.set":
 		return d.cmdSetLogCleanup(r)
-	case "config.backup":
-		return d.cmdConfigBackup(r)
-	case "config.backups":
-		return d.cmdConfigBackups(r)
-	case "config.restore":
-		return d.cmdConfigRestore(r)
-	case "config.backup.del":
-		return d.cmdConfigBackupDel(r)
+	case "config.import":
+		return d.cmdConfigImport(r)
+	case "config.export":
+		return d.cmdConfigExport(r)
 	case "legacy.import":
 		err := d.mutate(func(c *Config) error {
 			importLegacy(d.paths, c, d.lg)
@@ -1004,6 +1068,49 @@ func (d *Daemon) reloadConfigFromDisk() error {
 	return nil
 }
 
+// validPanelURL 校验面板地址（1.0.157）：表单只存原始值，打开时由
+// PanelActivity.resolvePanelUrl 归一化，所以这里只放行它能处理
+// 的形式——空、纯数字端口（如 9090）、:端口（如 :9090）、
+// http:// 或 https:// 开头的完整地址；其余一律拒绝。端口须在
+// 1-65535 内（99999 这类不是端口）。
+func validPanelURL(u string) bool {
+	if u == "" {
+		return true
+	}
+	if isAllDigits(u) {
+		return validPortNumber(u)
+	}
+	if strings.HasPrefix(u, ":") {
+		rest := u[1:]
+		return rest != "" && isAllDigits(rest) && validPortNumber(rest)
+	}
+	lower := strings.ToLower(u)
+	for _, prefix := range []string{"http://", "https://"} {
+		// scheme 后面必须还有主机（"http://" 本身没有主机，不是地址）。
+		if strings.HasPrefix(lower, prefix) && len(u) > len(prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func validPortNumber(s string) bool {
+	n, err := strconv.Atoi(s)
+	return err == nil && n >= 1 && n <= 65535
+}
+
 func (d *Daemon) cmdAddProgram(r Request) Response {
 	var s Service
 	if err := json.Unmarshal(r.Data, &s); err != nil {
@@ -1038,8 +1145,8 @@ func (d *Daemon) cmdAddProgram(r Request) Response {
 	if merged.Port < 0 || merged.Port > 65535 {
 		return Response{Msg: "端口范围为 0-65535"}
 	}
-	if merged.URL != "" && !strings.HasPrefix(merged.URL, "http://") && !strings.HasPrefix(merged.URL, "https://") {
-		return Response{Msg: "网页地址需要 http:// 或 https://"}
+	if !validPanelURL(merged.URL) {
+		return Response{Msg: "面板地址填端口（如 9090）或 http(s):// 地址"}
 	}
 	if !validIcon(merged.Icon) {
 		return Response{Msg: "不认识的图标: " + merged.Icon}
@@ -1634,6 +1741,17 @@ func (d *Daemon) runMainLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			return
+		case <-d.uninstallCh:
+			timer.Stop()
+			// App 已卸载：清理在主循环里同步做（与 superviseOnce
+			// 同一个 goroutine，不和监督抢跑；不新增唤醒、不改
+			// 监督间隔）；清完取消 ctx、退出。清理本身会压住
+			// saveState，runDaemon 尾部不再写状态。
+			d.performUninstallCleanup("watch")
+			if d.quit != nil {
+				d.quit()
+			}
 			return
 		case <-d.wake:
 			timer.Stop()

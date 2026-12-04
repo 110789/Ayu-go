@@ -107,7 +107,7 @@ public class DaemonClient {
     }
 
     /** 返回完整响应（含 data）；ok=false 时抛异常（msg 即原因）。
-     *  备份列表这类要读 data 的命令用它，cmd/cmdData 只回 msg。 */
+     *  配置导出这类要读 data 的命令用它，cmd/cmdData 只回 msg。 */
     public JSONObject cmdFull(String cmd, JSONObject data, String... args) throws Exception {
         JSONArray a = new JSONArray();
         for (String s : args) a.put(s);

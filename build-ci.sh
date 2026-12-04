@@ -27,9 +27,15 @@ MANIFEST_VC="$(grep -o 'android:versionCode="[^"]*"' "$APP_DIR/src/main/AndroidM
 JAVA_VER="$(grep -o 'VERSION = "[^"]*"' "$APP_DIR/src/main/java/com/ayugo/manager/DaemonManager.java" | head -1 | cut -d'"' -f2)"
 GO_VER="$(grep -o 'var version = "[^"]*"' "$PWD/src-pure/ayu/cmd/ayu/main.go" | cut -d'"' -f2)"
 MAKE_VER="$(grep -o '^VERSION ?= [^ ]*' "$PWD/src-pure/ayu/Makefile" | awk '{print $3}')"
-[ "$MANIFEST_VER" = "1.0.146" ] && [ "$MANIFEST_VC" = "147" ] \
-    && [ "$JAVA_VER" = "2.1.36" ] && [ "$GO_VER" = "2.1.36" ] && [ "$MAKE_VER" = "2.1.36" ] \
+[ "$MANIFEST_VER" = "1.0.158" ] && [ "$MANIFEST_VC" = "159" ] \
+    && [ "$JAVA_VER" = "2.1.44" ] && [ "$GO_VER" = "2.1.44" ] && [ "$MAKE_VER" = "2.1.44" ] \
     || { echo "version mismatch: manifest=$MANIFEST_VER/$MANIFEST_VC Java=$JAVA_VER Go=$GO_VER Makefile=$MAKE_VER"; exit 1; }
+# 默认管理目录一致性（1.0.151 audit B-7）：Go 的 defaultRoot（无 --dir
+# 启动时锚点位置）与 Java 的 FIXED_ROOT 必须是同一个目录。
+JAVA_ROOT="$(grep -o 'FIXED_ROOT = "[^"]*"' "$APP_DIR/src/main/java/com/ayugo/manager/DaemonManager.java" | head -1 | cut -d'"' -f2)"
+GO_ROOT="$(grep -o 'defaultRoot = "[^"]*"' "$PWD/src-pure/ayu/cmd/ayu/instance_discovery.go" | cut -d'"' -f2)"
+[ "$JAVA_ROOT" = "$GO_ROOT" ] && [ -n "$JAVA_ROOT" ] \
+    || { echo "default root mismatch: Java FIXED_ROOT=$JAVA_ROOT Go defaultRoot=$GO_ROOT"; exit 1; }
 # CI 也编 Go（audit #7 A7-P1-2）：守护进程必须从源码现编进 assets，改了 Go
 # 源码没重拷也不再可能发旧二进制。go 由 build.yml 的 setup-go 步骤提供。
 command -v go >/dev/null 2>&1 || { echo "missing go: setup-go step required"; exit 1; }

@@ -42,7 +42,7 @@ func quarantineFile(path string) (string, error) {
 	return backup, os.Rename(path, backup)
 }
 
-// writeStorageLocator 写定位文件，并同步在二进制旁留一份备份
+// writeStorageLocator 写定位文件，并同步在 Root 里留一份备份
 // （与 .last-dir 同目录，按 Root 区分）。备份写失败只记 stderr，
 // 不让定位本身失败：定位是权威，备份只是恢复手段。
 func writeStorageLocator(p Paths, loc storageLocator) error {
@@ -79,7 +79,7 @@ func ensureCustomStorageMarker(p Paths, dir string) {
 	}
 }
 
-// restoreStorageLocatorFromBackup 用二进制旁的备份恢复定位文件：
+// restoreStorageLocatorFromBackup 用 Root 里的备份恢复定位文件：
 // 备份不存在、读不出来、属主/Root 对不上、指向的目录已不存在，
 // 都算“没有可用备份”，返回 false、不报错，由调用方决定是新建
 // 还是 fail-closed。恢复成功返回 true。备份文件本身的写失败才
@@ -109,7 +109,7 @@ func restoreStorageLocatorFromBackup(p Paths) (bool, error) {
 	if err := store.WriteJSON(p.StorageLocatorFile(), bak); err != nil {
 		return false, fmt.Errorf("用备份恢复定位文件失败 %s: %w", p.StorageLocatorFile(), err)
 	}
-	fmt.Fprintf(os.Stderr, "存储目录定位文件已丢失/损坏，已用二进制旁的备份恢复（存储目录 %s）\n", bak.StorageDir)
+	fmt.Fprintf(os.Stderr, "存储目录定位文件已丢失/损坏，已用 Root 里的备份恢复（存储目录 %s）\n", bak.StorageDir)
 	return true, nil
 }
 
@@ -127,7 +127,7 @@ func markerBadError(err error) error {
 }
 
 // recoverStorageLocator 在启动加载前处理定位文件：缺失时优先用
-// 二进制旁的备份恢复，没有备份就放行（由调用方按 Root 是否全新
+// Root 里的备份恢复，没有备份就放行（由调用方按 Root 是否全新
 // 决定新建还是 fail-closed）；损坏/无效时先改名留档、再试备份恢复，
 // 恢复不了就 fail-closed 报错退出——绝不再静默按默认目录重建空
 // 配置、把原目录里的真实配置孤立。定位指向的目录已不存在时同样
@@ -224,7 +224,7 @@ func recoverStorageLocator(p Paths) error {
 // StorageDir 是否一致（G-P2-2）：定位文件运行中被删/被改后，
 // ConfigFileStrict/StateFile 会静默回落到默认路径，配置与状态就
 // 分叉了；对不上就拒绝写盘，绝不静默回落。只核对、不自愈——自愈
-//（recoverStorageLocator）是启动/reload 路的职责。
+// （recoverStorageLocator）是启动/reload 路的职责。
 func verifyStorageLocator(p Paths, storageDir string) error {
 	dir, err := p.StorageDirStrict()
 	if err != nil {
@@ -685,7 +685,7 @@ func (d *Daemon) cmdSetStorage(r Request) Response {
 			return result("保存目录定位失败，保持原配置", err)
 		}
 	}
-	// 定位文件已换：同步二进制旁的备份；迁回默认（定位已删）时
+	// 定位文件已换：同步 Root 里的备份；迁回默认（定位已删）时
 	// 备份也删掉，免得下次定位缺失时把已废弃的旧目录恢复回来。
 	// 备份与标记的临时文件已在持锁前预写好，这里只做改名
 	// （A7-P2-5）；删标记/删备份是单次 unlink 元数据操作，与改名

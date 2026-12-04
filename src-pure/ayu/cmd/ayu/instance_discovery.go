@@ -33,52 +33,140 @@ func canonicalRoot(root string) string {
 	}
 	return root
 }
-func selectionFile(exe string, uid int) string {
-	return exe + ".last-dir." + strconv.Itoa(uid) + ".json"
+
+// defaultRoot 是默认管理目录（与 Java 的 DaemonManager.FIXED_ROOT
+// 同值）：边车文件一律写进“守护进程所管的 Root”；无 --dir 启动时
+// 的发现流程只认默认 Root 里的选择文件当锚点。var 不是 const，
+// 供测试覆盖（测试里指到临时目录，不碰真机路径）。
+// 1.0.153：默认 Root 搬进 App 设备加密区（/data/user_de/0/...），
+// 解锁前就能读、卸载时系统自动删，/data/local/tmp 里不再有
+// Ayu-go 自己的东西。旧的 /tmp 默认 Root 见 legacyDefaultRoot，
+// 只在 1.0.153 的迁移与发现回退里认它。
+var defaultRoot = "/data/user_de/0/com.ayugo.manager/Ayu-go-app"
+
+// legacyDefaultRoot 是 1.0.152 及之前的默认管理目录
+// （/data/local/tmp/Ayu-go-app）：只在 1.0.153 的 DE 迁移与
+// 发现回退里认它，新代码一律用 defaultRoot。
+var legacyDefaultRoot = "/data/local/tmp/Ayu-go-app"
+
+// legacyBootBinaryPath 是 1.0.152 及之前的开机二进制
+// （/data/local/tmp/Ayu-go）：DE 迁移成功后删掉它（见
+// migrate_de_153.go；开机脚本还指着它时先留着，等 App
+// 重写脚本后再由 App 删）。新代码一律用 DE 二进制路径。
+var legacyBootBinaryPath = "/data/local/tmp/Ayu-go"
+
+// sidecarDir 是边车文件在 Root 里的目录（1.0.152 起：
+// <Root>/运行状态/，与 state.json / storage.json 同目录；
+// 1.0.151 时这些文件直接放在 Root 下，迁移见 migrate_layout_152.go）。
+func sidecarDir(root string) string {
+	return filepath.Join(root, "运行状态")
 }
 
-// storageBackupFile 是存储定位文件的异地备份路径：与 .last-dir 同目录
-// （二进制旁），文件名里带 Root 的哈希、一个 Root 一份备份，免得
-// A 目录的备份把 B 目录的定位恢复回来。定位文件每次写入都同步这份
-// 备份，定位缺失/损坏时优先用它恢复，恢复不了才 fail-closed。
-func storageBackupFile(exe string, uid int, root string) string {
+// legacySelectionFilePath 是 1.0.151 版选择文件在 Root 下的旧路径
+// （直接放在 Root 里）：只在 1.0.152 的迁移与过渡读取里用，
+// 新代码一律写 sidecarDir 里的新路径。
+func legacySelectionFilePath(root string, uid int) string {
+	return filepath.Join(root, "Ayu-go.last-dir."+strconv.Itoa(uid)+".json")
+}
+
+// legacyStorageBackupFilePath 是 1.0.151 版定位备份在 Root 下的旧路径
+// （直接放在 Root 里）：只在 1.0.152 的过渡读取里用，
+// 新代码一律写 sidecarDir 里的新路径。
+func legacyStorageBackupFilePath(root string, uid int) string {
 	sum := sha256.Sum256([]byte(canonicalRoot(root)))
-	return exe + ".storage-backup." + strconv.Itoa(uid) + "." + hex.EncodeToString(sum[:6]) + ".json"
+	return filepath.Join(root, "Ayu-go.storage-backup."+strconv.Itoa(uid)+"."+hex.EncodeToString(sum[:6])+".json")
+}
+
+// legacyCustomStorageMarkerPath 是 1.0.151 版自定义目录标记在 Root 下的
+// 旧路径（直接放在 Root 里）：只在 1.0.152 的过渡读取里用，
+// 新代码一律写 sidecarDir 里的新路径。
+func legacyCustomStorageMarkerPath(root string, uid int) string {
+	sum := sha256.Sum256([]byte(canonicalRoot(root)))
+	return filepath.Join(root, "Ayu-go.custom-storage."+strconv.Itoa(uid)+"."+hex.EncodeToString(sum[:6])+".json")
+}
+
+// selectionFilePath 是选择文件在 Root 里的完整路径（1.0.152：
+// 放在 Root/运行状态/ 里；1.0.151 时直接放在 Root 下）：
+// 文件名与旧的 <二进制>.last-dir.<uid>.json 同名，内容格式不变 {"root": ...}。
+func selectionFilePath(root string, uid int) string {
+	return filepath.Join(sidecarDir(root), "Ayu-go.last-dir."+strconv.Itoa(uid)+".json")
+}
+
+// storageBackupFilePath 是存储定位文件的备份路径（1.0.152：
+// 放在 Root/运行状态/ 里；1.0.151 时直接放在 Root 下）：
+// 文件名仍带 Root 哈希、一个 Root 一份，免得 A 目录的备份把
+// B 目录的定位恢复回来。
+// 取舍（1.0.151 明确记录）：备份与定位文件现在同目录，备份只防
+// 定位文件本身损坏/丢失（文件级），不再防 Root 级删除——Root
+// 整个被删时备份也一起没了，自定义存储目录还在也恢复不了，只能
+// fail-closed 走 storage set 指引。定位文件每次写入仍同步这份备份。
+func storageBackupFilePath(root string, uid int) string {
+	sum := sha256.Sum256([]byte(canonicalRoot(root)))
+	return filepath.Join(sidecarDir(root), "Ayu-go.storage-backup."+strconv.Itoa(uid)+"."+hex.EncodeToString(sum[:6])+".json")
 }
 
 func currentStorageBackupFile(p Paths) (string, error) {
-	exe, err := os.Executable()
+	return storageBackupFilePath(p.Root, os.Geteuid()), nil
+}
+
+// storageBackupFileForRead 是定位备份的读路径：新路径（运行状态/）
+// 优先，没有再认 1.0.151 的 Root 直放旧路径（过渡读取，见
+// readStorageLocatorBackup）；新旧都没有时返回新路径，调用方按
+// “不存在”处理。写路径一律用 currentStorageBackupFile（新路径）。
+func storageBackupFileForRead(p Paths) (string, error) {
+	path, err := currentStorageBackupFile(p)
 	if err != nil {
 		return "", err
 	}
-	return storageBackupFile(exe, os.Geteuid(), p.Root), nil
+	if _, err := os.Lstat(path); err == nil {
+		return path, nil
+	}
+	if legacy := legacyStorageBackupFilePath(p.Root, os.Geteuid()); legacy != path {
+		if _, err := os.Lstat(legacy); err == nil {
+			return legacy, nil
+		}
+	}
+	return path, nil
 }
 
-// customStorageMarkerFile 是“曾经设过自定义存储目录”的标记文件路径
-// （1.0.109 起，audit #5 A-P1-1 的残留边界）：与定位备份同款位置
-// （二进制旁）、同款命名（带 UID 与 Root 哈希，一个 Root 一份），
-// 内容记着是哪个 Root、自定义目录是哪个。定位文件与备份都在 Root
-// 里，丢了就都没了；这份标记在二进制旁，独立于它俩——定位+备份
-// 全丢时，靠它判断 Root 下那份旧配置是真正的老用户配置，还是
-// 迁移后留下的残留。
-//
-// 边界（A6-P2-19）：标记与定位备份住在同一个目录、同生同死——
-// App 重装/二进制重解到新路径、二进制旁目录被清理时，两者一起没；
-// 标记真正多出来的保护只有一个窄窗口：定位丢失、且备份单独损坏/
-// 指向已删目录、但标记完好。第二副本必须换位置才有独立意义（放回
-// Root 内等于把“独立信号”放回它要防的那个目录，同样不是独立），
-// 本次不做第二副本。
-func customStorageMarkerFile(exe string, uid int, root string) string {
+// customStorageMarkerPath 是“曾经设过自定义存储目录”的标记文件路径
+// （1.0.152：放在 Root/运行状态/ 里；1.0.151 时直接放在 Root 下）：
+// 文件名带 UID 与 Root 哈希，一个 Root 一份，内容记着是哪个 Root、
+// 自定义目录是哪个。
+// 定位文件与备份都在 Root 里，丢了就都没了；这份标记现在也进了
+// Root——取舍（1.0.151 明确记录）：标记的独立信号只剩文件级
+// （定位+备份单独损坏/丢失时标记还在，能判断残留）；Root 整个被
+// 删时标记也一起没了，但那时 Root 下的旧配置也没了，没什么可误判
+// 的。二进制旁目录被清理/重装/重解时标记不再跟着丢（1.0.151 前的
+// 窄窗口问题反而修了）。定位+备份全丢时，仍靠它判断 Root 下那份
+// 旧配置是真正的老用户配置，还是迁移后留下的残留。
+func customStorageMarkerPath(root string, uid int) string {
 	sum := sha256.Sum256([]byte(canonicalRoot(root)))
-	return exe + ".custom-storage." + strconv.Itoa(uid) + "." + hex.EncodeToString(sum[:6]) + ".json"
+	return filepath.Join(sidecarDir(root), "Ayu-go.custom-storage."+strconv.Itoa(uid)+"."+hex.EncodeToString(sum[:6])+".json")
 }
 
 func currentCustomStorageMarkerFile(p Paths) (string, error) {
-	exe, err := os.Executable()
+	return customStorageMarkerPath(p.Root, os.Geteuid()), nil
+}
+
+// customStorageMarkerFileForRead 是自定义目录标记的读路径：新路径
+// （运行状态/）优先，没有再认 1.0.151 的 Root 直放旧路径（过渡读取，
+// 见 storageBackupFileForRead）；新旧都没有时返回新路径，调用方按
+// “不存在”处理。写/删一律用 currentCustomStorageMarkerFile（新路径）。
+func customStorageMarkerFileForRead(p Paths) (string, error) {
+	path, err := currentCustomStorageMarkerFile(p)
 	if err != nil {
 		return "", err
 	}
-	return customStorageMarkerFile(exe, os.Geteuid(), p.Root), nil
+	if _, err := os.Lstat(path); err == nil {
+		return path, nil
+	}
+	if legacy := legacyCustomStorageMarkerPath(p.Root, os.Geteuid()); legacy != path {
+		if _, err := os.Lstat(legacy); err == nil {
+			return legacy, nil
+		}
+	}
+	return path, nil
 }
 
 // customStorageMarker 是标记文件的内容。
@@ -132,7 +220,7 @@ func removeCustomStorageMarker(p Paths) error {
 // lookupCustomStorageMarker 区分“不存在”与“存在但损坏”——
 // 后者是 fail-closed 信号，绝不能按“没有标记”处理（A6-P1-5）。
 func readCustomStorageMarker(p Paths) (customStorageMarker, error) {
-	path, err := currentCustomStorageMarkerFile(p)
+	path, err := customStorageMarkerFileForRead(p)
 	if err != nil {
 		return customStorageMarker{}, err
 	}
@@ -175,7 +263,7 @@ const (
 // 返回的 error 里带标记文件路径与损坏原因，供调用方 fail-closed
 // 报错（指明标记路径与 storage set 指引）或自愈重写。
 func lookupCustomStorageMarker(p Paths) (customStorageMarker, customMarkerState, error) {
-	path, err := currentCustomStorageMarkerFile(p)
+	path, err := customStorageMarkerFileForRead(p)
 	if err != nil {
 		return customStorageMarker{}, markerBad, err
 	}
@@ -202,7 +290,7 @@ type storageLocatorBackup struct {
 	Root       string `json:"root"`
 }
 
-// writeStorageLocatorBackup 把定位备份写到二进制旁。调用方在定位
+// writeStorageLocatorBackup 把定位备份写到 Root 里。调用方在定位
 // 文件本身落盘成功后调它；备份写失败只返回错误，由调用方决定是
 // 记一笔还是报错——定位本身不受影响。
 func writeStorageLocatorBackup(p Paths, loc storageLocator) error {
@@ -230,7 +318,7 @@ func writeStorageLocatorBackupTmp(p Paths, loc storageLocator) (string, error) {
 	return store.WriteTempFile(filepath.Dir(path), data)
 }
 
-// removeStorageLocatorBackup 删掉二进制旁的定位备份：迁回默认布局
+// removeStorageLocatorBackup 删掉 Root 里的定位备份：迁回默认布局
 // （定位文件本身已删）时调它，免得下次定位缺失时把已废弃的旧目录
 // 又恢复回来。
 func removeStorageLocatorBackup(p Paths) error {
@@ -244,11 +332,14 @@ func removeStorageLocatorBackup(p Paths) error {
 	return nil
 }
 
-// readStorageLocatorBackup 读二进制旁的定位备份：文件类型/属主与
+// readStorageLocatorBackup 读 Root 里的定位备份：文件类型/属主与
 // .last-dir 同款安全检查（不是普通文件、属主不对都不信），内容里
 // 的 Root 也要与当前 Root 一致。文件不存在返回 ("", nil)。
+// 1.0.152 过渡读取：新路径（运行状态/）里没有时再认 1.0.151 的
+// Root 直放旧路径——迁移在守护进程启动时才跑，迁移前的启动窗口
+// 里旧备份仍是唯一的恢复依据；写一律走新路径。
 func readStorageLocatorBackup(p Paths) (storageLocator, error) {
-	path, err := currentStorageBackupFile(p)
+	path, err := storageBackupFileForRead(p)
 	if err != nil {
 		return storageLocator{}, err
 	}
@@ -274,12 +365,90 @@ func readStorageLocatorBackup(p Paths) (storageLocator, error) {
 	}
 	return storageLocator{StorageDir: bak.StorageDir, Layout: bak.Layout}, nil
 }
-func currentSelectionFile() (string, error) {
+
+// writeSelectionFile 把“所管 Root 是 root”写进 dir 里的选择文件
+// （1.0.152：文件在 Root/运行状态/ 里，不在 Root 下，也不在二进制旁）：
+// 已是同一份就跳过；损坏的先隔离备份再重写；属主/类型问题直接报错。
+// dir 不存在就建出来（含运行状态/子目录）。
+func writeSelectionFile(dir, root string) error {
+	path := selectionFilePath(dir, os.Geteuid())
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		if _, err = readSelection(path); err != nil {
+			if errors.Is(err, errSelectionCorrupt) {
+				if qerr := quarantineSelection(path); qerr != nil {
+					return qerr
+				}
+			} else {
+				return err
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if old, err := readSelection(path); err == nil && old == root {
+		return nil
+	}
+	if err := store.WriteJSON(path, directorySelection{Root: root}); err != nil {
+		return err
+	}
+	return os.Chmod(path, 0o600)
+}
+
+func rememberDirectory(p Paths) error {
+	root := canonicalRoot(p.Root)
+	if err := writeSelectionFile(root, root); err != nil {
+		return err
+	}
+	// 锚点（1.0.151 起在 Root 里，1.0.152 起在 Root/运行状态/ 里）：
+	// 无 --dir 启动时 discoverSelectedRoot 只认默认 Root 里的选择文件；
+	// 所管 Root 不是默认 Root 时，把同一份内容再写一份到默认 Root
+	// 当锚点。锚点写失败不影响主记录（启动仍能用所管 Root 里的那份），只记一笔。
+	if root != canonicalRoot(defaultRoot) {
+		if err := writeSelectionFile(defaultRoot, root); err != nil {
+			fmt.Fprintf(os.Stderr, "目录记录锚点写入失败（主记录已保存）: %v\n", err)
+		}
+	}
+	return nil
+}
+
+// legacySideSuffixes 是 1.0.151 之前写在二进制旁的边车文件的后缀
+// （二进制路径 + 后缀 = 完整路径）：升级后守护进程不再读写它们。
+func legacySideSuffixes(uid int, root string) []string {
+	sum := sha256.Sum256([]byte(canonicalRoot(root)))
+	hash := hex.EncodeToString(sum[:6])
+	return []string{
+		".last-dir." + strconv.Itoa(uid) + ".json",
+		".storage-backup." + strconv.Itoa(uid) + "." + hash + ".json",
+		".custom-storage." + strconv.Itoa(uid) + "." + hash + ".json",
+		".notify-token",
+		".notify-token.lock",
+	}
+}
+
+// removeLegacySideFiles 删掉当前二进制与开机二进制旁的旧版边车文件
+// （best-effort，1.0.151 升级后才需要；新版只写 Root/运行状态/ 里）：只删
+// 确切的文件名，不 glob、不碰别的 UID 的文件；删失败一律忽略，
+// 卸载清理还会再收一遍。runDaemon 启动时调一次。
+func removeLegacySideFiles(p Paths) {
 	exe, err := os.Executable()
 	if err != nil {
-		return "", err
+		return
 	}
-	return selectionFile(exe, os.Geteuid()), nil
+	exe = strings.TrimSuffix(exe, " (deleted)")
+	uid := os.Geteuid()
+	seen := map[string]bool{}
+	for _, bin := range []string{exe, legacyBootBinaryPath} {
+		if bin == "" || seen[bin] {
+			continue
+		}
+		seen[bin] = true
+		for _, suffix := range legacySideSuffixes(uid, p.Root) {
+			_ = os.Remove(bin + suffix)
+		}
+	}
 }
 func readSelection(path string) (string, error) {
 	fi, err := os.Lstat(path)
@@ -318,34 +487,6 @@ func quarantineSelection(path string) error {
 	}
 	fmt.Fprintf(os.Stderr, "目录记录已损坏 %s，已备份为 %s，重新记录\n", path, backup)
 	return nil
-}
-
-func rememberDirectory(p Paths) error {
-	path, err := currentSelectionFile()
-	if err != nil {
-		return err
-	}
-	if _, err := os.Lstat(path); err == nil {
-		if _, err = readSelection(path); err != nil {
-			if errors.Is(err, errSelectionCorrupt) {
-				if qerr := quarantineSelection(path); qerr != nil {
-					return qerr
-				}
-			} else {
-				return err
-			}
-		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	root := canonicalRoot(p.Root)
-	if old, err := readSelection(path); err == nil && old == root {
-		return nil
-	}
-	if err := store.WriteJSON(path, directorySelection{Root: root}); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0o600)
 }
 
 func parseDaemonRoot(pid int, args []string) string {
@@ -441,14 +582,50 @@ func discoverSelectedRoot() (string, error) {
 	for _, p := range ownDaemonProcesses(exe) {
 		roots[p.Root] = true
 	}
-	saved, readErr := readSelection(selectionFile(exe, os.Geteuid()))
+	// 锚点（1.0.151）：选择文件搬进 Root 后，无 --dir 启动时只认
+	// 默认 Root 里的那份；所管 Root 是自定义目录时，rememberDirectory
+	// 已把同一份内容写进默认 Root 当锚点。
+	// 1.0.152：锚点搬进默认 Root/运行状态/；新路径里没有时再认
+	// 1.0.151 的 Root 直放旧路径——迁移在守护进程启动时才跑，
+	// 迁移前无 --dir 启动的发现流程仍要靠旧锚点找到目录。
+	saved, readErr := readSelection(selectionFilePath(defaultRoot, os.Geteuid()))
 	if errors.Is(readErr, errSelectionCorrupt) {
 		// 损坏的记录直接粘住启动：隔离备份后当作无记录，
 		// 备份失败才报错（fail-closed，但说清文件路径）。
-		if qerr := quarantineSelection(selectionFile(exe, os.Geteuid())); qerr != nil {
+		if qerr := quarantineSelection(selectionFilePath(defaultRoot, os.Geteuid())); qerr != nil {
 			return "", qerr
 		}
 		saved, readErr = "", nil
+	}
+	if saved == "" && readErr == nil {
+		saved, readErr = readSelection(legacySelectionFilePath(defaultRoot, os.Geteuid()))
+		if errors.Is(readErr, errSelectionCorrupt) {
+			if qerr := quarantineSelection(legacySelectionFilePath(defaultRoot, os.Geteuid())); qerr != nil {
+				return "", qerr
+			}
+			saved, readErr = "", nil
+		}
+	}
+	// 1.0.153：旧默认 Root（/tmp）里的锚点也认——刚从 1.0.152 升上来、
+	// DE 迁移还没跑时，选择文件还在旧 Root 里；认到它才能找到旧目录
+	// 去迁移，找不到就当无记录（新目录流程）。只读锚点，不写。
+	if saved == "" && readErr == nil {
+		saved, readErr = readSelection(selectionFilePath(legacyDefaultRoot, os.Geteuid()))
+		if errors.Is(readErr, errSelectionCorrupt) {
+			if qerr := quarantineSelection(selectionFilePath(legacyDefaultRoot, os.Geteuid())); qerr != nil {
+				return "", qerr
+			}
+			saved, readErr = "", nil
+		}
+	}
+	if saved == "" && readErr == nil {
+		saved, readErr = readSelection(legacySelectionFilePath(legacyDefaultRoot, os.Geteuid()))
+		if errors.Is(readErr, errSelectionCorrupt) {
+			if qerr := quarantineSelection(legacySelectionFilePath(legacyDefaultRoot, os.Geteuid())); qerr != nil {
+				return "", qerr
+			}
+			saved, readErr = "", nil
+		}
 	}
 	if len(roots) == 1 {
 		for root := range roots {

@@ -87,7 +87,7 @@ func (p Paths) ensure() error {
 		}
 	}
 	if depth < 2 {
-		return fmt.Errorf("配置目录至少要两级，比如 /data/local/tmp/Ayu-go-app")
+		return fmt.Errorf("配置目录至少要两级，比如 /data/user_de/0/com.ayugo.manager/Ayu-go-app")
 	}
 	storage, err := p.StorageDirStrict()
 	if err != nil {

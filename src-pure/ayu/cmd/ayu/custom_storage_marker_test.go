@@ -31,7 +31,7 @@ func hasCustomStorageMarker(p Paths) (customStorageMarker, bool) {
 	return m, true
 }
 
-// plantCustomStorageMarker 在二进制旁种一份自定义目录标记（模拟之前
+// plantCustomStorageMarker 在配置根里种一份自定义目录标记（模拟之前
 // 某次 storage set 留下的），测试结束时删掉。
 func plantCustomStorageMarker(t *testing.T, p Paths, dir string) {
 	t.Helper()
@@ -145,6 +145,11 @@ func TestBadMarkerFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 1.0.152：标记在 运行状态/ 里，裸写前先建出父目录
+	// （生产写路径经 store.WriteBytes 会自己建目录）。
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, []byte("{不是 json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +176,11 @@ func TestEnsureMarkerRewritesBadAndStale(t *testing.T) {
 		p := Paths{Root: t.TempDir()}
 		path, err := currentCustomStorageMarkerFile(p)
 		if err != nil {
+			t.Fatal(err)
+		}
+		// 1.0.152：标记在 运行状态/ 里，裸写前先建出父目录
+		// （生产写路径经 store.WriteBytes 会自己建目录）。
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(path, []byte("{不是 json"), 0o600); err != nil {

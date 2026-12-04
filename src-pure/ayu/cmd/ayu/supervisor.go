@@ -285,36 +285,57 @@ func (d *Daemon) adoptScanDesc(s Service) string {
 // 内出生的进程用 PID 顺序区分——子进程的 PID 一定大于拉起它的父进程。
 // 顺序：
 //  1. s.Match != ""（任何 kind）→ scanCmdline(Match)；
-//  2. kind=program 且 Exe 不是 .sh → scanExeAdopt（两侧符号链接
+//  2. s.StartCmd != "" → 从启动命令里抠出脚本路径，扫脚本本身 +
+//     脚本同目录（1.0.157：脚本退后真身已守护化，不在原进程组，
+//     原 H4 直接不认领会把干净退出当成崩溃）；抠不出脚本路径时
+//     退回下面的 Exe 扫描；
+//  3. kind=program 且 Exe 不是 .sh → scanExeAdopt（两侧符号链接
 //     规范化 H2 + 区分性参数，H1）；
-//  3. kind=script，或 kind=program 配 .sh Exe（H3：/proc/exe 是
+//  4. kind=script，或 kind=program 配 .sh Exe（H3：/proc/exe 是
 //     shell 不是脚本）→ scanCmdline（buildCmd 同款解析后的脚本路径）；
-//  4. 无 Match 的 StartCmd/app → 不认领（H4，明确行为，不崩）。
+//  5. 无 Match 的 app → 不认领（H4，明确行为，不崩）。
 func (d *Daemon) adoptDetached(s Service, since procInfo) []int {
 	var found []int
 	if s.Match != "" {
 		found = scanCmdline(s.Match)
-	} else {
-		switch {
-		case s.Kind == "program" && !strings.EqualFold(filepath.Ext(s.Exe), ".sh"):
-			found = d.scanExeAdopt(s)
-		case s.Kind == "script":
-			// 与 buildCmd 的 script 分支同款解析。
-			script := s.Exe
-			if !filepath.IsAbs(script) {
-				script = filepath.Join(s.Dir, script)
-			}
+	} else if s.StartCmd != "" {
+		if script := startCmdScriptPath(s.StartCmd); script != "" {
 			found = scanCmdline(script)
-		case s.Kind == "program":
-			// 只有 .sh 的 program 能走到这里：buildCmd 把它跑成
-			// `sh <Exe>`，按脚本路径扫 cmdline。
-			found = scanCmdline(s.Exe)
-		default:
-			// 无 Match 的 StartCmd/app：没有可扫描的特征，不认领。
-			return nil
+			found = append(found, scanExeInDir(filepath.Dir(script))...)
 		}
+		if len(found) == 0 {
+			found = d.adoptDetachedByIdentity(s)
+		}
+	} else {
+		found = d.adoptDetachedByIdentity(s)
 	}
 	return filterStartedAfter(found, since)
+}
+
+// adoptDetachedByIdentity 是 adoptDetached 的 Exe/脚本身份扫描
+// （不含 Match/StartCmd 分支）：
+//  1. kind=program 且 Exe 不是 .sh → scanExeAdopt；
+//  2. kind=script，或 kind=program 配 .sh Exe → scanCmdline（脚本路径）；
+//  3. 无 Match 的 app → 不认领（H4）。
+func (d *Daemon) adoptDetachedByIdentity(s Service) []int {
+	switch {
+	case s.Kind == "program" && !strings.EqualFold(filepath.Ext(s.Exe), ".sh"):
+		return d.scanExeAdopt(s)
+	case s.Kind == "script":
+		// 与 buildCmd 的 script 分支同款解析。
+		script := s.Exe
+		if !filepath.IsAbs(script) {
+			script = filepath.Join(s.Dir, script)
+		}
+		return scanCmdline(script)
+	case s.Kind == "program":
+		// 只有 .sh 的 program 能走到这里：buildCmd 把它跑成
+		// `sh <Exe>`，按脚本路径扫 cmdline。
+		return scanCmdline(s.Exe)
+	default:
+		// 无 Match 的 StartCmd/app：没有可扫描的特征，不认领。
+		return nil
+	}
 }
 
 // filterStartedAfter 只留启动不早于 since 的进程：(ticks, pid) 按
@@ -616,6 +637,11 @@ func (d *Daemon) waitReady(s Service) {
 }
 
 func (d *Daemon) startSvc(id string, byUser bool) (string, error) {
+	// 卸载清理期间不再拉起任何服务：在途的停/重扫之后起来的服务
+	// 会成为漏网的残留。
+	if d.isUninstalling() {
+		return "", fmt.Errorf("正在卸载清理，不再启动服务")
+	}
 	// 退出已开始时直接拒绝：不再往可能已归零的 WaitGroup 上 Add。
 	if !d.opsAdd() {
 		return "", fmt.Errorf("守护进程正在退出")
@@ -1424,6 +1450,11 @@ func (d *Daemon) bootSequence() {
 // goBootStartWithRetry 是 bootStartWithRetry 的 goroutine 版，
 // 纳入 opsWG：quit 等待在途操作时能等到它。
 func (d *Daemon) goBootStartWithRetry(id string) {
+	// 卸载清理期间不开机自启：清理要的是全停，不是边停边拉。
+	if d.isUninstalling() {
+		d.markBootDone(id)
+		return
+	}
 	// 退出已开始时不拉自启 goroutine（reload 的 addedAuto 路径也会
 	// 走到这里）：守护进程正在退出，不再启动新服务。
 	if !d.opsAdd() {
@@ -1440,6 +1471,11 @@ func (d *Daemon) goBootStartWithRetry(id string) {
 }
 
 func (d *Daemon) bootStartWithRetry(id string) {
+	// 卸载清理期间不开机自启（与 goBootStartWithRetry 同款门）。
+	if d.isUninstalling() {
+		d.markBootDone(id)
+		return
+	}
 	// 退出时不再拉起：quit 的等待要能收敛，门已开但 ctx 已取消的
 	// 服务不再启动。
 	if d.ctx != nil && d.ctx.Err() != nil {

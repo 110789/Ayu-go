@@ -9,11 +9,16 @@ import (
 	"strings"
 )
 
+// categorizedLogDirName 是分类布局下日志目录在存储目录里的名字
+// （1.0.152 起由“日志”改名“运行日志”，与“运行状态”对仗；
+// 只改目录名，不改布局结构、文件命名与任何 UI 文案）。
+const categorizedLogDirName = "运行日志"
+
 // Empty configuration retains the legacy, per-root log layout.
 func effectiveLogRoot(p Paths, c Config) string {
 	if c.StorageDir != "" {
 		if c.StorageLayout == categorizedLayout {
-			return filepath.Join(c.StorageDir, "日志")
+			return filepath.Join(c.StorageDir, categorizedLogDirName)
 		}
 		return c.StorageDir
 	}
@@ -25,7 +30,7 @@ func effectiveLogRoot(p Paths, c Config) string {
 
 func managerLogDir(p Paths, c Config) string {
 	if c.StorageLayout == categorizedLayout && c.StorageDir != "" {
-		return filepath.Join(c.StorageDir, "日志", "管理器")
+		return filepath.Join(c.StorageDir, categorizedLogDirName, "管理器")
 	}
 	if c.StorageDir != "" {
 		return c.StorageDir
@@ -51,7 +56,7 @@ func serviceLogPath(p Paths, c Config, s Service) string {
 		return filepath.Join(s.LogDir, s.ID+".log")
 	}
 	if c.StorageLayout == categorizedLayout && c.StorageDir != "" {
-		return filepath.Join(c.StorageDir, "日志", "服务", s.ID+".log")
+		return filepath.Join(c.StorageDir, categorizedLogDirName, "服务", s.ID+".log")
 	}
 	if c.StorageDir != "" {
 		return filepath.Join(c.StorageDir, "service-"+s.ID+".log")
@@ -72,7 +77,7 @@ func serviceLogPath(p Paths, c Config, s Service) string {
 
 func taskLogPath(p Paths, c Config, id string) string {
 	if c.StorageLayout == categorizedLayout && c.StorageDir != "" {
-		return filepath.Join(c.StorageDir, "日志", "任务", id+".log")
+		return filepath.Join(c.StorageDir, categorizedLogDirName, "任务", id+".log")
 	}
 	if c.StorageDir != "" {
 		return filepath.Join(c.StorageDir, "task-"+id+".log")
@@ -112,7 +117,7 @@ func validateLogDir(dir string) (string, error) {
 
 func prepareLogRoot(p Paths, c Config) error {
 	if c.StorageDir != "" && c.StorageLayout == categorizedLayout {
-		for _, dir := range []string{filepath.Join(c.StorageDir, "配置"), managerLogDir(p, c), filepath.Join(c.StorageDir, "日志", "服务"), filepath.Join(c.StorageDir, "日志", "任务"), filepath.Join(c.StorageDir, "运行状态")} {
+		for _, dir := range []string{filepath.Join(c.StorageDir, "配置"), managerLogDir(p, c), filepath.Join(c.StorageDir, categorizedLogDirName, "服务"), filepath.Join(c.StorageDir, categorizedLogDirName, "任务"), filepath.Join(c.StorageDir, "运行状态")} {
 			if _, err := validateLogDir(dir); err != nil {
 				return err
 			}

@@ -136,12 +136,29 @@ public class UiHelper {
     /** 弹窗打开时把背后内容模糊一层（Android 12+ 的 RenderEffect 真模糊），关掉就还原。
      * 只在 dialog 已经 create 出来的对象上用，show 之前调。 */
     public static void blurBehind(android.app.Activity a, android.app.AlertDialog dialog) {
-        if (android.os.Build.VERSION.SDK_INT < 31) return;
+        blurBehind(a, dialog, null);
+    }
+
+    /** 带额外 dismiss 动作的 blurBehind：一个 Dialog 只能留一个 OnDismissListener，
+     * 需要自己的 dismiss 动作时走这里，别在 blurBehind 之后再 setOnDismissListener——
+     * 后调的会悄悄覆盖 blurBehind 的清模糊监听，关弹窗后整页一直糊着
+     * （1.0.144 真机反馈，1.0.145 在导出导入弹窗里手动合并且修过；这个重载把
+     * “清模糊 + 额外动作”收进同一个监听，以后不再靠人肉记得合并）。
+     * SDK < 31 时不模糊，但 onDismiss 照样跑。 */
+    public static void blurBehind(android.app.Activity a, android.app.AlertDialog dialog,
+                                  Runnable onDismiss) {
+        if (android.os.Build.VERSION.SDK_INT < 31) {
+            if (onDismiss != null) dialog.setOnDismissListener(d -> onDismiss.run());
+            return;
+        }
         android.view.View decor = a.getWindow().getDecorView();
         dialog.setOnShowListener(d -> decor.setRenderEffect(
                 android.graphics.RenderEffect.createBlurEffect(
                         24f, 24f, android.graphics.Shader.TileMode.CLAMP)));
-        dialog.setOnDismissListener(d -> decor.setRenderEffect(null));
+        dialog.setOnDismissListener(d -> {
+            decor.setRenderEffect(null);
+            if (onDismiss != null) onDismiss.run();
+        });
     }
 
     /** 当前是不是系统深色模式。 */

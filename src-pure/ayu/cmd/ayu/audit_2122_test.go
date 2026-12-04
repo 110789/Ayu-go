@@ -18,7 +18,7 @@ import (
 	"ayu/internal/store"
 )
 
-// plantStorageBackup 在二进制旁种一份定位备份（模拟之前某次正常
+// plantStorageBackup 在配置根里种一份定位备份（模拟之前某次正常
 // 写入留下的），测试结束时删掉。
 func plantStorageBackup(t *testing.T, p Paths, loc storageLocator) {
 	t.Helper()
@@ -642,9 +642,9 @@ func TestUnfinishedTaskKeepsRcMinusOne(t *testing.T) {
 	}
 }
 
-// 确认守护进程版本已升到 2.1.36（1.0.146，立即清理改为全部截断）。
-func TestDaemonVersion2136(t *testing.T) {
-	if version != "2.1.36" {
-		t.Fatalf("守护进程版本应为 2.1.36，得到 %s", version)
+// 确认守护进程版本已升到 2.1.44（1.0.157，启动认领已在运行的自启服务）。
+func TestDaemonVersion2144(t *testing.T) {
+	if version != "2.1.44" {
+		t.Fatalf("守护进程版本应为 2.1.44，得到 %s", version)
 	}
 }

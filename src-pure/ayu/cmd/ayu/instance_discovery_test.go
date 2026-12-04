@@ -16,11 +16,15 @@ import (
 	"ayu/internal/store"
 )
 
-func TestRememberedSelectionIsPerBinaryAndUser(t *testing.T) {
-	exe := filepath.Join(t.TempDir(), "Ayu-go")
-	a, b := selectionFile(exe, 0), selectionFile(exe, 1234)
-	if a == b || !strings.HasPrefix(a, exe+".") {
+func TestRememberedSelectionIsPerRootAndUser(t *testing.T) {
+	rootA := t.TempDir()
+	rootB := t.TempDir()
+	a, b := selectionFilePath(rootA, 0), selectionFilePath(rootA, 1234)
+	if a == b || !strings.HasPrefix(a, rootA+"/") {
 		t.Fatal(a, b)
+	}
+	if c := selectionFilePath(rootB, 0); a == c {
+		t.Fatal(a, c)
 	}
 	if dir, err := readSelection(a); err != nil || dir != "" {
 		t.Fatal(dir, err)

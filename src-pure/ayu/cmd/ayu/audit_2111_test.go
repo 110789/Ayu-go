@@ -306,32 +306,18 @@ func TestWaitReadyAppEarlyExit(t *testing.T) {
 // ---------------------------------------------------------------- P2-12
 
 func TestCorruptSelectionQuarantinedNotFatal(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
+	// 锚点覆盖到临时目录，不碰真机默认 Root。
+	oldDefault := defaultRoot
+	defaultRoot = t.TempDir()
+	t.Cleanup(func() { defaultRoot = oldDefault })
+	path := selectionFilePath(defaultRoot, os.Geteuid())
+	// 1.0.152：选择文件在 运行状态/ 里，裸写前先建出父目录
+	// （生产写路径经 store.WriteBytes 会自己建目录）。
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	path := selectionFile(exe, os.Geteuid())
-	// 保存测试前已有的记录，测完恢复，免得影响别的测试。
-	var prior []byte
-	var hadPrior bool
-	if b, err := os.ReadFile(path); err == nil {
-		prior, hadPrior = b, true
-	}
-	t.Cleanup(func() {
-		_ = os.Remove(path)
-		if ents, err := os.ReadDir(filepath.Dir(path)); err == nil {
-			for _, e := range ents {
-				if strings.HasPrefix(e.Name(), filepath.Base(path)+".corrupt-") {
-					_ = os.Remove(filepath.Join(filepath.Dir(path), e.Name()))
-				}
-			}
-		}
-		if hadPrior {
-			_ = os.WriteFile(path, prior, 0o600)
-		}
-	})
 	if err := os.WriteFile(path, []byte("{不是 json"), 0o600); err != nil {
-		t.Skipf("无法在测试二进制旁写目录记录: %v", err)
+		t.Fatal(err)
 	}
 	// rememberDirectory：损坏记录应被隔离，不报错。
 	root := t.TempDir()

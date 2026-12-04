@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- 顶栏小卡片按压反馈（1.0.118 起，替代 bg_pill_pressed_blue）：涟漪从触点
-     漫开、松开后慢慢褪去，不再一闪而过；平时是白底 bg_pill，绝无常驻选中色。
-     涟漪色复用 pill_selected_fill（和原来按压态同色，只改顺滑程度）。 -->
-<ripple xmlns:android="http://schemas.android.com/apk/res/android"
-    android:color="@color/pill_selected_fill">
-    <item android:drawable="@drawable/bg_pill" />
-    <item android:id="@android:id/mask" android:drawable="@drawable/bg_pill" />
-</ripple>

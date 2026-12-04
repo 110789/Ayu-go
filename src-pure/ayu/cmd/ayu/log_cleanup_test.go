@@ -55,17 +55,17 @@ func TestLogCleanupDeletesExpiredOnly(t *testing.T) {
 	old := 40 * 24 * time.Hour
 	fresh := 5 * 24 * time.Hour
 	// 过期（应删）：服务日志、任务日志、已删服务的孤儿日志、自定义目录解析出的文件。
-	writeAgedFile(t, filepath.Join(store, "日志", "服务", "svc1.log"), "old svc1\n", old)
-	writeAgedFile(t, filepath.Join(store, "日志", "任务", "job1.log"), "old job1\n", old)
-	writeAgedFile(t, filepath.Join(store, "日志", "服务", "deleted-svc.log"), "orphan\n", old)
+	writeAgedFile(t, filepath.Join(store, "运行日志", "服务", "svc1.log"), "old svc1\n", old)
+	writeAgedFile(t, filepath.Join(store, "运行日志", "任务", "job1.log"), "old job1\n", old)
+	writeAgedFile(t, filepath.Join(store, "运行日志", "服务", "deleted-svc.log"), "orphan\n", old)
 	writeAgedFile(t, filepath.Join(customDir, "svc3.log"), "old svc3\n", old)
 	// 未过期（应留）：服务日志。
-	writeAgedFile(t, filepath.Join(store, "日志", "服务", "svc2.log"), "fresh svc2\n", fresh)
+	writeAgedFile(t, filepath.Join(store, "运行日志", "服务", "svc2.log"), "fresh svc2\n", fresh)
 	// 非日志（应留）：统一目录里的 txt、自定义目录里的其他 .log。
-	writeAgedFile(t, filepath.Join(store, "日志", "服务", "notes.txt"), "old txt\n", old)
+	writeAgedFile(t, filepath.Join(store, "运行日志", "服务", "notes.txt"), "old txt\n", old)
 	writeAgedFile(t, filepath.Join(customDir, "other.log"), "other\n", old)
 	// 管理器日志（应留，不走删除）：daemon.log 新文件。
-	writeAgedFile(t, filepath.Join(store, "日志", "管理器", "daemon.log"), "fresh daemon\n", fresh)
+	writeAgedFile(t, filepath.Join(store, "运行日志", "管理器", "daemon.log"), "fresh daemon\n", fresh)
 	// 配置文件本身（应留）：即使改成旧时间也不动。
 	cfgPath := filepath.Join(store, "配置", "ayu.json")
 	writeAgedFile(t, cfgPath, `{"version":1,"check_sec":60,"services":[],"tasks":[]}`+"\n", old)
@@ -75,9 +75,9 @@ func TestLogCleanupDeletesExpiredOnly(t *testing.T) {
 		t.Fatalf("应删 4 个过期日志，删了 %d（释放 %d 字节）", res.Deleted, res.Freed)
 	}
 	for _, p := range []string{
-		filepath.Join(store, "日志", "服务", "svc1.log"),
-		filepath.Join(store, "日志", "任务", "job1.log"),
-		filepath.Join(store, "日志", "服务", "deleted-svc.log"),
+		filepath.Join(store, "运行日志", "服务", "svc1.log"),
+		filepath.Join(store, "运行日志", "任务", "job1.log"),
+		filepath.Join(store, "运行日志", "服务", "deleted-svc.log"),
 		filepath.Join(customDir, "svc3.log"),
 	} {
 		if fileExists(t, p) {
@@ -85,10 +85,10 @@ func TestLogCleanupDeletesExpiredOnly(t *testing.T) {
 		}
 	}
 	for _, p := range []string{
-		filepath.Join(store, "日志", "服务", "svc2.log"),
-		filepath.Join(store, "日志", "服务", "notes.txt"),
+		filepath.Join(store, "运行日志", "服务", "svc2.log"),
+		filepath.Join(store, "运行日志", "服务", "notes.txt"),
 		filepath.Join(customDir, "other.log"),
-		filepath.Join(store, "日志", "管理器", "daemon.log"),
+		filepath.Join(store, "运行日志", "管理器", "daemon.log"),
 		cfgPath,
 	} {
 		if !fileExists(t, p) {
@@ -104,7 +104,7 @@ func TestLogCleanupDailyGate(t *testing.T) {
 	t.Cleanup(d.closeManagerLog)
 	root := d.paths.Root
 	store := filepath.Join(root, "store")
-	logPath := filepath.Join(store, "日志", "服务", "svc1.log")
+	logPath := filepath.Join(store, "运行日志", "服务", "svc1.log")
 	writeAgedFile(t, logPath, "old\n", 40*24*time.Hour)
 	cfg := Config{
 		StorageDir:        store,
@@ -166,7 +166,7 @@ func TestLogCleanupZeroDaysDoesNotDeleteAll(t *testing.T) {
 	d := newTestDaemon(t)
 	t.Cleanup(d.closeManagerLog)
 	store := filepath.Join(d.paths.Root, "store")
-	fresh := filepath.Join(store, "日志", "服务", "svc1.log")
+	fresh := filepath.Join(store, "运行日志", "服务", "svc1.log")
 	writeAgedFile(t, fresh, "fresh\n", 5*24*time.Hour)
 	cfg := Config{
 		StorageDir:        store,
@@ -346,110 +346,6 @@ func TestLogCleanupSettings(t *testing.T) {
 	}
 }
 
-// TestConfigBackupFlow：备份生成/列表/恢复/删除、只留 10 份、
-// 恢复损坏备份拒绝、非法备份名拒绝。
-func TestConfigBackupFlow(t *testing.T) {
-	d := newTestDaemon(t)
-	t.Cleanup(d.closeManagerLog)
-	// 备份前先改个配置值，恢复时能验证回来了。
-	if r := d.dispatch(Request{Cmd: "sched.check", Args: []string{"300"}}); !r.OK {
-		t.Fatalf("改监督间隔失败: %s", r.Msg)
-	}
-	if got := d.snapshot().CheckSec; got != 300 {
-		t.Fatalf("监督间隔应为 300，得到 %d", got)
-	}
-	// 生成第一份。
-	r := d.dispatch(Request{Cmd: "config.backup"})
-	if !r.OK {
-		t.Fatalf("备份失败: %s", r.Msg)
-	}
-	list := decodeBackups(t, r.Data)
-	if len(list) != 1 {
-		t.Fatalf("备份后列表应有 1 份，得到 %d", len(list))
-	}
-	first := list[0].Name
-	if !fileExists(t, filepath.Join(d.configBackupDir(), first)) {
-		t.Fatalf("备份文件 %s 不存在", first)
-	}
-	// 再改配置，然后恢复第一份：监督间隔应回到备份时的 300。
-	if r := d.dispatch(Request{Cmd: "sched.check", Args: []string{"120"}}); !r.OK {
-		t.Fatalf("二次改监督间隔失败: %s", r.Msg)
-	}
-	r = d.dispatch(Request{Cmd: "config.restore", Args: []string{first}})
-	if !r.OK {
-		t.Fatalf("恢复失败: %s", r.Msg)
-	}
-	if got := d.snapshot().CheckSec; got != 300 {
-		t.Fatalf("恢复后监督间隔应回到备份时的 300，得到 %d", got)
-	}
-	// 列表命令。
-	r = d.dispatch(Request{Cmd: "config.backups"})
-	if !r.OK {
-		t.Fatalf("列备份失败: %s", r.Msg)
-	}
-	if list := decodeBackups(t, r.Data); len(list) != 1 {
-		t.Fatalf("列表应有 1 份，得到 %d", len(list))
-	}
-	// 只留 10 份：再建 11 份（同秒会顺延 -2、-3… 后缀），列表应只剩 10 份。
-	for i := 0; i < 11; i++ {
-		if r := d.dispatch(Request{Cmd: "config.backup"}); !r.OK {
-			t.Fatalf("第 %d 次备份失败: %s", i+2, r.Msg)
-		}
-	}
-	r = d.dispatch(Request{Cmd: "config.backups"})
-	if list := decodeBackups(t, r.Data); len(list) != maxConfigBackups {
-		t.Fatalf("备份应只留 %d 份，得到 %d", maxConfigBackups, len(list))
-	}
-	// 损坏的备份：恢复拒绝，文件还在。
-	badName := "ayu-20990101-000000.json"
-	if err := os.WriteFile(filepath.Join(d.configBackupDir(), badName), []byte("{not json"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	r = d.dispatch(Request{Cmd: "config.restore", Args: []string{badName}})
-	if r.OK {
-		t.Fatal("损坏的备份应拒绝恢复")
-	}
-	if !fileExists(t, filepath.Join(d.configBackupDir(), badName)) {
-		t.Fatal("拒绝恢复后损坏的备份文件应还在")
-	}
-	// 非法备份名：带路径分隔符的拒绝。
-	for _, name := range []string{"../ayu.json", "ayu.json", "x.json", "/etc/passwd"} {
-		r = d.dispatch(Request{Cmd: "config.restore", Args: []string{name}})
-		if r.OK {
-			t.Fatalf("非法备份名 %q 应被拒绝", name)
-		}
-		r = d.dispatch(Request{Cmd: "config.backup.del", Args: []string{name}})
-		if r.OK {
-			t.Fatalf("非法备份名 %q 删除应被拒绝", name)
-		}
-	}
-	// 删除：删掉第一份，列表少一份；再删一次应失败。
-	r = d.dispatch(Request{Cmd: "config.backup.del", Args: []string{first}})
-	if !r.OK {
-		t.Fatalf("删除备份失败: %s", r.Msg)
-	}
-	if fileExists(t, filepath.Join(d.configBackupDir(), first)) {
-		t.Fatal("删除后备份文件应不存在")
-	}
-	r = d.dispatch(Request{Cmd: "config.backup.del", Args: []string{first}})
-	if r.OK {
-		t.Fatal("重复删除应失败")
-	}
-	// 缺参数。
-	if r := d.dispatch(Request{Cmd: "config.restore"}); r.OK {
-		t.Fatal("恢复缺备份名应失败")
-	}
-}
-
-func decodeBackups(t *testing.T, data json.RawMessage) []ConfigBackup {
-	t.Helper()
-	var list []ConfigBackup
-	if err := json.Unmarshal(data, &list); err != nil {
-		t.Fatalf("备份列表解析失败: %v", err)
-	}
-	return list
-}
-
 func fileSize(t *testing.T, path string) int64 {
 	t.Helper()
 	fi, err := os.Stat(path)
@@ -496,22 +392,22 @@ func TestCleanupLogsNowTruncatesAll(t *testing.T) {
 	old := 40 * 24 * time.Hour
 	fresh := 5 * 24 * time.Hour
 	// 范围内（应截断到 0、文件仍在）：新鲜与过期都要清。
-	writeAgedFile(t, filepath.Join(store, "日志", "服务", "svc1.log"), "fresh svc1\n", fresh)
-	writeAgedFile(t, filepath.Join(store, "日志", "服务", "svc2.log"), "old svc2\n", old)
-	writeAgedFile(t, filepath.Join(store, "日志", "任务", "job1.log"), "fresh job1\n", fresh)
-	writeAgedFile(t, filepath.Join(store, "日志", "服务", "deleted-svc.log"), "orphan\n", old)
+	writeAgedFile(t, filepath.Join(store, "运行日志", "服务", "svc1.log"), "fresh svc1\n", fresh)
+	writeAgedFile(t, filepath.Join(store, "运行日志", "服务", "svc2.log"), "old svc2\n", old)
+	writeAgedFile(t, filepath.Join(store, "运行日志", "任务", "job1.log"), "fresh job1\n", fresh)
+	writeAgedFile(t, filepath.Join(store, "运行日志", "服务", "deleted-svc.log"), "orphan\n", old)
 	writeAgedFile(t, filepath.Join(customDir, "svc3.log"), "fresh svc3\n", fresh)
 	writeAgedFile(t, standalone, "standalone\n", fresh)
-	writeAgedFile(t, filepath.Join(store, "日志", "管理器", "daemon.log"), "daemon\n", fresh)
-	writeAgedFile(t, filepath.Join(store, "日志", "管理器", "boot.log"), "boot\n", old)
+	writeAgedFile(t, filepath.Join(store, "运行日志", "管理器", "daemon.log"), "daemon\n", fresh)
+	writeAgedFile(t, filepath.Join(store, "运行日志", "管理器", "boot.log"), "boot\n", old)
 	// 不在范围内（应原样不动）：统一目录里的 txt、自定义目录里的其他 .log、
 	// 配置文件（即使旧时间）、服务工作目录里的非日志文件、已是空文件的日志。
-	writeAgedFile(t, filepath.Join(store, "日志", "服务", "notes.txt"), "old txt\n", old)
+	writeAgedFile(t, filepath.Join(store, "运行日志", "服务", "notes.txt"), "old txt\n", old)
 	writeAgedFile(t, filepath.Join(customDir, "other.log"), "other\n", old)
 	cfgPath := filepath.Join(store, "配置", "ayu.json")
 	writeAgedFile(t, cfgPath, `{"version":1,"check_sec":60,"services":[],"tasks":[]}`+"\n", old)
 	writeAgedFile(t, filepath.Join(workDir, "data.bin"), "bindata", old)
-	emptyLog := filepath.Join(store, "日志", "服务", "empty.log")
+	emptyLog := filepath.Join(store, "运行日志", "服务", "empty.log")
 	writeAgedFile(t, emptyLog, "", fresh)
 
 	// 直接调 truncateAllLogs（与现有清理测试同款做法）：
@@ -527,14 +423,14 @@ func TestCleanupLogsNowTruncatesAll(t *testing.T) {
 		t.Fatalf("应释放 72 字节，释放了 %d", res.Freed)
 	}
 	for _, p := range []string{
-		filepath.Join(store, "日志", "服务", "svc1.log"),
-		filepath.Join(store, "日志", "服务", "svc2.log"),
-		filepath.Join(store, "日志", "任务", "job1.log"),
-		filepath.Join(store, "日志", "服务", "deleted-svc.log"),
+		filepath.Join(store, "运行日志", "服务", "svc1.log"),
+		filepath.Join(store, "运行日志", "服务", "svc2.log"),
+		filepath.Join(store, "运行日志", "任务", "job1.log"),
+		filepath.Join(store, "运行日志", "服务", "deleted-svc.log"),
 		filepath.Join(customDir, "svc3.log"),
 		standalone,
-		filepath.Join(store, "日志", "管理器", "daemon.log"),
-		filepath.Join(store, "日志", "管理器", "boot.log"),
+		filepath.Join(store, "运行日志", "管理器", "daemon.log"),
+		filepath.Join(store, "运行日志", "管理器", "boot.log"),
 	} {
 		if !fileExists(t, p) {
 			t.Fatalf("日志 %s 应还在（截断不删文件）", p)
@@ -544,7 +440,7 @@ func TestCleanupLogsNowTruncatesAll(t *testing.T) {
 		}
 	}
 	// 不在范围内的文件：内容原样。
-	if got := fileContent(t, filepath.Join(store, "日志", "服务", "notes.txt")); got != "old txt\n" {
+	if got := fileContent(t, filepath.Join(store, "运行日志", "服务", "notes.txt")); got != "old txt\n" {
 		t.Fatalf("notes.txt 不应被动，得到 %q", got)
 	}
 	if got := fileContent(t, filepath.Join(customDir, "other.log")); got != "other\n" {
@@ -633,8 +529,8 @@ func TestCleanupLogsDailyUnchanged(t *testing.T) {
 	store := filepath.Join(d.paths.Root, "store")
 	old := 40 * 24 * time.Hour
 	fresh := 5 * 24 * time.Hour
-	writeAgedFile(t, filepath.Join(store, "日志", "服务", "svc1.log"), "old\n", old)
-	writeAgedFile(t, filepath.Join(store, "日志", "服务", "svc2.log"), "fresh\n", fresh)
+	writeAgedFile(t, filepath.Join(store, "运行日志", "服务", "svc1.log"), "old\n", old)
+	writeAgedFile(t, filepath.Join(store, "运行日志", "服务", "svc2.log"), "fresh\n", fresh)
 	cfg := Config{
 		StorageDir:        store,
 		StorageLayout:     categorizedLayout,
@@ -649,14 +545,14 @@ func TestCleanupLogsDailyUnchanged(t *testing.T) {
 	if res.Deleted != 1 {
 		t.Fatalf("每天清理应删 1 个过期日志，删了 %d", res.Deleted)
 	}
-	if fileExists(t, filepath.Join(store, "日志", "服务", "svc1.log")) {
+	if fileExists(t, filepath.Join(store, "运行日志", "服务", "svc1.log")) {
 		t.Fatal("过期日志应已删掉")
 	}
-	if !fileExists(t, filepath.Join(store, "日志", "服务", "svc2.log")) {
+	if !fileExists(t, filepath.Join(store, "运行日志", "服务", "svc2.log")) {
 		t.Fatal("未过期日志不应被删")
 	}
 	// 管理器日志未超 1MB：每天清理不应截断。
-	mgrLog := filepath.Join(store, "日志", "管理器", "daemon.log")
+	mgrLog := filepath.Join(store, "运行日志", "管理器", "daemon.log")
 	writeAgedFile(t, mgrLog, "small\n", fresh)
 	res = d.cleanupLogs(cfg)
 	if res.Truncated != 0 {

@@ -48,8 +48,8 @@ public class PanelActivity extends Activity {
 
     /** 面板地址归一化（卡片、编辑页、面板页三处共用）：
      *  空 + port>0 → http://127.0.0.1:port；全是数字 → 当作端口；
-     *  没写 http(s):// → loopback / 私网地址补 http://，其余主机补 https://；
-     *  否则原样；都空 → ""。
+     *  ":端口"（如 :9090）→ 当作端口；没写 http(s):// → loopback /
+     *  私网地址补 http://，其余主机补 https://；否则原样；都空 → ""。
      *  A7-P2-15：无 scheme 时不再一律补 http://（明文），公网域名默认走 https。 */
     public static String resolvePanelUrl(String url, int port) {
         String u = url == null ? "" : url.trim();
@@ -57,14 +57,22 @@ public class PanelActivity extends Activity {
             if (port > 0) return "http://127.0.0.1:" + port;
             return "";
         }
-        boolean allDigits = true;
-        for (int i = 0; i < u.length(); i++) {
-            if (!Character.isDigit(u.charAt(i))) { allDigits = false; break; }
-        }
-        if (allDigits) return "http://127.0.0.1:" + u;
+        if (isAllDigits(u)) return "http://127.0.0.1:" + u;
+        // ":9090"（冒号+端口）→ http://127.0.0.1:9090（1.0.157：表单允许
+        // 只填 :端口；不处理会落到下面拼成非法的 https://:9090）。
+        if (u.startsWith(":") && isAllDigits(u.substring(1))) return "http://127.0.0.1:" + u.substring(1);
         if (u.regionMatches(true, 0, "http://", 0, 7)
                 || u.regionMatches(true, 0, "https://", 0, 8)) return u;
         return (isLocalOrPrivateHost(u) ? "http://" : "https://") + u;
+    }
+
+    /** 全是数字（非空）时返回 true。 */
+    private static boolean isAllDigits(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            if (!Character.isDigit(s.charAt(i))) return false;
+        }
+        return true;
     }
 
     /** 取无 scheme 地址里的 host（去端口、去路径、去 [ ]），判 loopback / 私网。

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.ayugo.manager"
-    android:versionCode="147"
-    android:versionName="1.0.146">
+    android:versionCode="159"
+    android:versionName="1.0.158">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -16,6 +16,10 @@
 
     <!-- 开机同步兜底（1.0.129 起）：BOOT_COMPLETED 时跑一次开机二进制同步门。 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- 在线更新（1.0.158 起）：PackageInstaller 安装下载的 APK 需要声明，
+         没声明时系统不让装；用户还需在系统设置里给 Ayu-go 开“安装未知应用”。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -75,6 +79,13 @@
         <receiver
             android:name=".NotifyReceiver"
             android:exported="true" />
+
+        <!-- 在线更新的安装结果接收器（1.0.158 起）：PackageInstaller 回执
+             （成功 / 失败 / 待用户确认）；exported=false，只接本 App 发的显式
+             PendingIntent，不接外部广播。 -->
+        <receiver
+            android:name=".InstallReceiver"
+            android:exported="false" />
 
         <!-- 升级/开机同步（1.0.129 起）：升级完成（MY_PACKAGE_REPLACED）与
              开机（BOOT_COMPLETED）时各跑一次开机二进制同步门，已同步就零

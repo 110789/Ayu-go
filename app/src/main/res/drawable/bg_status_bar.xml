@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 1.0.147：状态提示条专用不透明底。旧 bg_card 的填充 glass_fill 只有约
+     52% 不透明（深色只有 16%），底下的设置行直接透出来、和条里的文字撞
+     在一起——这就是“字体重合”的主因。实色填充 + 同样 32dp 圆角 + 同样
+     1dp 描边，形状不变，只是不透了；深浅色两套都由 status_bar_fill 给实色。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/status_bar_fill" />
+    <stroke android:width="1dp" android:color="@color/glass_border" />
+    <corners android:radius="32dp" />
+</shape>

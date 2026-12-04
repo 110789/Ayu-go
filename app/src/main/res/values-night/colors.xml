@@ -22,6 +22,9 @@
 
     <!-- 卡片：深灰底 + 灰描边；数字格/筛选条底：深灰；按钮是深灰 tonal -->
     <color name="glass_fill">#29ffffff</color>
+    <!-- 1.0.147：状态提示条专用不透明底（深色卡同色 #232326）；旧 glass_fill
+         只有 16% 不透明，底下的行会透出来和条里文字重合 -->
+    <color name="status_bar_fill">#232326</color>
     <color name="glass_border">#40ffffff</color>
     <color name="glass_chip_fill">#33000000</color>
     <color name="glass_chip_border">#2effffff</color>

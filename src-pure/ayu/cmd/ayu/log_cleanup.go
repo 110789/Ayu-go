@@ -8,27 +8,24 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
 	"ayu/internal/store"
 )
 
-// 日志自动清理与配置备份恢复（1.0.144 起）。
+// 日志自动清理（1.0.144 起）。
 //
 // 清理为什么放守护进程：App 平时是关着的，只有守护进程一直在跑，
 // 每天定时清只能搭在监督循环里顺带做，不另设闹钟、不额外唤醒。
-// 备份恢复放守护进程：恢复时先校验备份合法再替换、再走 reload 重载，
-// 校验 + 替换 + 重载在同一进程里做，比 App 拷文件再发命令更稳。
+// 配置备份与恢复已在 1.0.156 移除（改成配置导出与导入），见下文
+// cmdConfigExport / cmdConfigImport。
 
 const (
 	// managerLogMaxSize：daemon.log / boot.log 超过 1MB 就截断。
 	managerLogMaxSize = 1 << 20
 	// managerLogKeepSize：截断后保留最后 200KB（按行边界截）。
 	managerLogKeepSize = 200 << 10
-	// maxConfigBackups：配置备份最多留几份，多的删最旧的。
-	maxConfigBackups = 10
 	// logCleanupInterval：自动清理最短间隔（每天最多一次）。
 	logCleanupInterval = 24 * time.Hour
 )
@@ -38,13 +35,6 @@ type LogCleanupResult struct {
 	Deleted   int   `json:"deleted"`
 	Freed     int64 `json:"freed_bytes"`
 	Truncated int   `json:"truncated"`
-}
-
-// ConfigBackup 是一份配置备份（IPC data 共用）。
-type ConfigBackup struct {
-	Name string `json:"name"`
-	Time int64  `json:"time"`
-	Size int64  `json:"size"`
 }
 
 // logCleanupSetting 是 logs.cleanup.set 的 data：指针字段表示“这次没给”，
@@ -61,8 +51,8 @@ func (d *Daemon) logSweepDirs(cfg Config) []string {
 	dirs := []string{managerLogDir(d.paths, cfg)}
 	if cfg.StorageDir != "" && cfg.StorageLayout == categorizedLayout {
 		dirs = append(dirs,
-			filepath.Join(cfg.StorageDir, "日志", "服务"),
-			filepath.Join(cfg.StorageDir, "日志", "任务"))
+			filepath.Join(cfg.StorageDir, categorizedLogDirName, "服务"),
+			filepath.Join(cfg.StorageDir, categorizedLogDirName, "任务"))
 	} else if cfg.LogDir != "" {
 		dirs = append(dirs,
 			filepath.Join(cfg.LogDir, "自定义程序"),
@@ -419,116 +409,46 @@ func (d *Daemon) cmdSetLogCleanup(r Request) Response {
 	return okMsg("已保存")
 }
 
-// configBackupDir 是配置备份目录：<Root>/备份（配置的同级目录）。
-func (d *Daemon) configBackupDir() string {
-	return filepath.Join(d.paths.Root, "备份")
-}
-
-// validBackupName 校验备份名：只认本目录下的 ayu-*.json，
-// 拒绝一切带路径分隔符的名字，免得 restore/delete 被带到别的目录。
-func validBackupName(name string) error {
-	if name == "" || strings.ContainsAny(name, "/\\") || name == "." || name == ".." ||
-		!strings.HasPrefix(name, "ayu-") || !strings.HasSuffix(name, ".json") {
-		return fmt.Errorf("备份名不合法: %s", name)
-	}
-	return nil
-}
-
-func (d *Daemon) listConfigBackups() ([]ConfigBackup, error) {
-	entries, err := os.ReadDir(d.configBackupDir())
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return []ConfigBackup{}, nil
-		}
-		return nil, err
-	}
-	out := []ConfigBackup{}
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if err := validBackupName(name); err != nil {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		out = append(out, ConfigBackup{Name: name, Time: info.ModTime().Unix(), Size: info.Size()})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Time != out[j].Time {
-			return out[i].Time > out[j].Time
-		}
-		return out[i].Name > out[j].Name
-	})
-	return out, nil
-}
-
-// createConfigBackup 把当前 ayu.json 存一份（精确字节拷贝），
-// 只保留最新 10 份，多的删最旧的。磁盘上的配置若已损坏（解析不过），
-// 拒绝备份——备份一份坏配置没有意义，守护进程内存里的配置仍是好的。
-func (d *Daemon) createConfigBackup() ([]ConfigBackup, error) {
-	dir := d.configBackupDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	src, err := d.paths.ConfigFileStrict()
-	if err != nil {
-		return nil, fmt.Errorf("定位配置文件失败: %w", err)
-	}
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return nil, fmt.Errorf("读当前配置失败: %w", err)
-	}
+// importConfig 校验并替换配置：cfg 是 App 从文件选择器读到的
+// 整份 .json 内容。先按 Config 校验结构，再归一化、写回、重载。
+// 归一化（只在导入时做，不动通用重载路径）：storage_layout /
+// storage_dir 一律改写成本 Root 的值——导入是把一份配置“收进
+// 当前 Root”，它原来带的目录/布局属于旧 Root，留着会被 reload
+// 以“配置与目录布局不一致”挡住（2026-12-04 的恢复事故：用户
+// 的老配置缺这两个字段；我给他补的文件里写的是 /tmp 的旧值，
+// 直接导入 DE Root 同样会被挡住，所以缺失与陈旧一并改写）。
+func (d *Daemon) importConfig(cfg []byte) error {
 	var c Config
-	if err := json.Unmarshal(data, &c); err != nil {
-		return nil, fmt.Errorf("当前配置文件已损坏，先修复再备份: %w", err)
+	if err := json.Unmarshal(cfg, &c); err != nil {
+		return fmt.Errorf("这个文件不是合法的配置文件（不是合法 JSON 或结构不对）: %w", err)
 	}
-	name := "ayu-" + time.Now().Format("20060102-150405") + ".json"
-	// 同秒连点两次会撞名，顺延 -2、-3… 后缀。Stat 出“不存在”以外的
-	// 错误（比如目录突然不可读）时直接报错，别死循环一直试新名字。
-	for i := 2; ; i++ {
-		_, err := os.Stat(filepath.Join(dir, name))
-		if err == nil {
-			name = fmt.Sprintf("ayu-%s-%d.json", time.Now().Format("20060102-150405"), i)
-			continue
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("检查备份名失败: %w", err)
-		}
-		break
+	var m map[string]any
+	if err := json.Unmarshal(cfg, &m); err != nil {
+		return fmt.Errorf("这个文件不是合法的配置文件: %w", err)
 	}
-	if err := store.WriteBytes(filepath.Join(dir, name), data); err != nil {
-		return nil, err
+	if m == nil {
+		return fmt.Errorf("这个文件不是合法的配置文件：不是 JSON 对象")
 	}
-	list, err := d.listConfigBackups()
+	// 归一化：布局与目录一律改写成本 Root 定位文件里的值（与
+	// readConfigAtPaths 的校验口径一致：配置里的 storage_layout
+	// 必须等于定位文件的 layout，storage_dir 必须等于定位的目录）。
+	// 定位文件不存在时（测试夹具/全新 Root）两者都留空——reload
+	// 那边定位缺失时 layout 与目录也都是空，正好对上；生产里定位
+	// 文件一定存在（prepareStartupDirectory 建的），布局即
+	// categorized-v1、目录即当前 Root。
+	loc, locErr := d.paths.readStorageLocator()
+	if locErr != nil && !errors.Is(locErr, os.ErrNotExist) {
+		return fmt.Errorf("读存储定位失败: %w", locErr)
+	}
+	dir, dirErr := d.paths.StorageDirStrict()
+	if dirErr != nil {
+		return fmt.Errorf("读存储定位失败: %w", dirErr)
+	}
+	m["storage_layout"] = loc.Layout
+	m["storage_dir"] = dir
+	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
-		return nil, err
-	}
-	if len(list) > maxConfigBackups {
-		for _, b := range list[maxConfigBackups:] {
-			_ = os.Remove(filepath.Join(dir, b.Name))
-		}
-	}
-	return d.listConfigBackups()
-}
-
-// restoreConfigBackup 恢复一份备份：先解析成合法配置（解析不过就拒绝），
-// 再写回配置路径、走 reload 重载。写盘与重载之间若有并发的配置写入，
-// 以 reload 读到的为准——恢复是用户主动点的罕见操作，不另加锁。
-func (d *Daemon) restoreConfigBackup(name string) error {
-	if err := validBackupName(name); err != nil {
-		return err
-	}
-	data, err := os.ReadFile(filepath.Join(d.configBackupDir(), name))
-	if err != nil {
-		return fmt.Errorf("读不到这份备份: %w", err)
-	}
-	var c Config
-	if err := json.Unmarshal(data, &c); err != nil {
-		return fmt.Errorf("这份备份已损坏（不是合法配置），拒绝恢复: %w", err)
+		return fmt.Errorf("导入的配置写不回去: %w", err)
 	}
 	cfgPath, err := d.paths.ConfigFileStrict()
 	if err != nil {
@@ -538,53 +458,27 @@ func (d *Daemon) restoreConfigBackup(name string) error {
 		return err
 	}
 	if err := d.reloadConfigFromDisk(); err != nil {
-		return fmt.Errorf("已写回备份，但重载配置失败: %w", err)
+		return fmt.Errorf("已写回导入的配置，但重载配置失败: %w", err)
 	}
 	d.kick()
 	return nil
 }
 
-func (d *Daemon) deleteConfigBackup(name string) error {
-	if err := validBackupName(name); err != nil {
-		return err
+func (d *Daemon) cmdConfigImport(r Request) Response {
+	if len(r.Data) == 0 {
+		return Response{Msg: "缺少配置内容"}
 	}
-	return os.Remove(filepath.Join(d.configBackupDir(), name))
-}
-
-func (d *Daemon) cmdConfigBackup(_ Request) Response {
-	list, err := d.createConfigBackup()
-	if err != nil {
-		return result("备份失败", err)
-	}
-	return okData("已备份", list)
-}
-
-func (d *Daemon) cmdConfigBackups(_ Request) Response {
-	list, err := d.listConfigBackups()
-	if err != nil {
-		return result("读备份列表失败", err)
-	}
-	return okData("", list)
-}
-
-func (d *Daemon) cmdConfigRestore(r Request) Response {
-	name := d.arg(r, 0)
-	if name == "" {
-		return Response{Msg: "缺少备份名"}
-	}
-	if err := d.restoreConfigBackup(name); err != nil {
+	if err := d.importConfig(r.Data); err != nil {
 		return Response{Msg: err.Error()}
 	}
-	return okMsg("已恢复配置")
+	return okMsg("已导入配置")
 }
 
-func (d *Daemon) cmdConfigBackupDel(r Request) Response {
-	name := d.arg(r, 0)
-	if name == "" {
-		return Response{Msg: "缺少备份名"}
-	}
-	if err := d.deleteConfigBackup(name); err != nil {
-		return Response{Msg: err.Error()}
-	}
-	return okMsg("已删除备份")
+// cmdConfigExport 是“配置导出”：返回守护进程内存里正在跑的那份
+// 配置（live 快照），不是直接读 ayu.json 文件——文件可能比内存
+// 旧（刚改完还没落盘时）。App 拿到后写进用户在保存选择器里
+// 挑的位置。导出的是完整配置 JSON，与 importConfig 的输入同格式，
+// 导出的文件可直接再导入。
+func (d *Daemon) cmdConfigExport(_ Request) Response {
+	return okData("", d.snapshot())
 }

@@ -33,9 +33,9 @@ func TestStorageMigratesConfigLogsAndPersists(t *testing.T) {
 	if _, err := os.Stat(oldPath); err != nil {
 		t.Fatal(err)
 	}
-	logsContain(t, filepath.Join(target, "日志", "服务", "proxy.log"), "UNIFIED_STDOUT")
+	logsContain(t, filepath.Join(target, "运行日志", "服务", "proxy.log"), "UNIFIED_STDOUT")
 	d.lg.Println("UNIFIED_MANAGER")
-	logsContain(t, filepath.Join(target, "日志", "管理器", "daemon.log"), "UNIFIED_MANAGER")
+	logsContain(t, filepath.Join(target, "运行日志", "管理器", "daemon.log"), "UNIFIED_MANAGER")
 	logsRunService(t, d, c.Services[0])
 	if err := d.mutate(func(c *Config) error { c.CheckSec = 17; return nil }); err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestStorageMigratesConfigLogsAndPersists(t *testing.T) {
 		// 旧 LogDir 的本地旧结构体去算，1.0.118 起自定义 LogDir 优先。
 		migrated := c.Services[0]
 		migrated.Kind = kind
-		if p := serviceLogPath(d.paths, c, migrated); p != filepath.Join(target, "日志", "服务", "proxy.log") {
+		if p := serviceLogPath(d.paths, c, migrated); p != filepath.Join(target, "运行日志", "服务", "proxy.log") {
 			t.Fatal(p)
 		}
 	}
@@ -111,11 +111,11 @@ func TestStorageFailurePreservesActiveConfigAndDestination(t *testing.T) {
 	}
 	logsContain(t, filepath.Join(conflict, "配置", "ayu.json"), string(keep))
 	target := t.TempDir()
-	writeFile(t, filepath.Join(target, "日志", "管理器", "daemon.log"), "existing log")
+	writeFile(t, filepath.Join(target, "运行日志", "管理器", "daemon.log"), "existing log")
 	if r := d.dispatch(Request{Cmd: "storage.set", Args: []string{target}}); r.OK {
 		t.Fatal("overwrote log")
 	}
-	logsContain(t, filepath.Join(target, "日志", "管理器", "daemon.log"), "existing log")
+	logsContain(t, filepath.Join(target, "运行日志", "管理器", "daemon.log"), "existing log")
 	if _, err := os.Stat(filepath.Join(target, "配置", "ayu.json")); !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestStorageActiveProcessNotInterrupted(t *testing.T) {
 	if msg, err := d.startSvc(s.ID, true); err != nil {
 		t.Fatalf("%s %v", msg, err)
 	}
-	logsContain(t, filepath.Join(d.snapshot().StorageDir, "日志", "服务", "live.log"), "ACTIVE_MARKER")
+	logsContain(t, filepath.Join(d.snapshot().StorageDir, "运行日志", "服务", "live.log"), "ACTIVE_MARKER")
 }
 
 func TestStorageLocatorActivationFailureCleansCopiedFiles(t *testing.T) {
@@ -223,15 +223,15 @@ func TestStorageLocatorActivationFailureCleansCopiedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(d.paths.ProgLogDir(), "conflict.log"), "source")
-	writeFile(t, filepath.Join(target, "日志", "服务", "conflict.log"), "keep destination")
+	writeFile(t, filepath.Join(target, "运行日志", "服务", "conflict.log"), "keep destination")
 	r := d.dispatch(Request{Cmd: "storage.set", Args: []string{target}})
 	if r.OK {
 		t.Fatal("expected log conflict")
 	}
-	if _, err := os.Stat(filepath.Join(target, "日志", "管理器", "daemon.log")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(target, "运行日志", "管理器", "daemon.log")); !os.IsNotExist(err) {
 		t.Fatal("partial copied log remained", err)
 	}
-	logsContain(t, filepath.Join(target, "日志", "服务", "conflict.log"), "keep destination")
+	logsContain(t, filepath.Join(target, "运行日志", "服务", "conflict.log"), "keep destination")
 	if d.paths.Root != parent || d.snapshot().StorageDir != "" || len(saved) == 0 {
 		t.Fatal("active configuration changed")
 	}

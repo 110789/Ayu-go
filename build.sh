@@ -34,9 +34,16 @@ MANIFEST_VC="$(grep -o 'android:versionCode="[^"]*"' "$APP_DIR/src/main/AndroidM
 JAVA_VER="$(grep -o 'VERSION = "[^"]*"' "$APP_DIR/src/main/java/com/ayugo/manager/DaemonManager.java" | head -1 | cut -d'"' -f2)"
 GO_VER="$(grep -o 'var version = "[^"]*"' "$ROOT_DIR/src-pure/ayu/cmd/ayu/main.go" | cut -d'"' -f2)"
 MAKE_VER="$(grep -o '^VERSION ?= [^ ]*' "$ROOT_DIR/src-pure/ayu/Makefile" | awk '{print $3}')"
-[ "$MANIFEST_VER" = "1.0.146" ] && [ "$MANIFEST_VC" = "147" ] \
-    && [ "$JAVA_VER" = "2.1.36" ] && [ "$GO_VER" = "2.1.36" ] && [ "$MAKE_VER" = "2.1.36" ] \
+[ "$MANIFEST_VER" = "1.0.158" ] && [ "$MANIFEST_VC" = "159" ] \
+    && [ "$JAVA_VER" = "2.1.44" ] && [ "$GO_VER" = "2.1.44" ] && [ "$MAKE_VER" = "2.1.44" ] \
     || { echo "版本不一致：manifest=$MANIFEST_VER/$MANIFEST_VC Java=$JAVA_VER Go=$GO_VER Makefile=$MAKE_VER"; exit 1; }
+# 默认管理目录一致性（1.0.151 audit B-7）：Go 的 defaultRoot（无 --dir
+# 启动时锚点位置）与 Java 的 FIXED_ROOT 必须是同一个目录，对不上时
+# 无 --dir 启动的守护进程发现流程会断，构建直接拦下。
+JAVA_ROOT="$(grep -o 'FIXED_ROOT = "[^"]*"' "$APP_DIR/src/main/java/com/ayugo/manager/DaemonManager.java" | head -1 | cut -d'"' -f2)"
+GO_ROOT="$(grep -o 'defaultRoot = "[^"]*"' "$ROOT_DIR/src-pure/ayu/cmd/ayu/instance_discovery.go" | cut -d'"' -f2)"
+[ "$JAVA_ROOT" = "$GO_ROOT" ] && [ -n "$JAVA_ROOT" ] \
+    || { echo "默认管理目录不一致：Java FIXED_ROOT=$JAVA_ROOT Go defaultRoot=$GO_ROOT"; exit 1; }
 # 铁律：改 Go 源码后必须先手动重编再 cp 到 assets。打包前校验 asset 与新编
 # 二进制一致，不一致（或新编文件缺失）直接退出，别把旧守护进程打进新包。
 ARM64_BIN="$HOME/workspace/ayu-native-app/Ayu-go-arm64"

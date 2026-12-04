@@ -94,6 +94,7 @@ public class MainActivity extends Activity {
     // 底栏选中项的玻璃块（1.0.61 起）：一块独立的 pill，切换时弹性滑到选中页签下面。
     private View tabIndicator;
     private ObjectAnimator tabIndicatorAnim; // J-P2-18：存着，起新动画前先取消旧的
+    // 1.0.163：页签滑块的横向拉伸动画已删（scaleX 会把圆角拉扁，顶边变成横线）。
     private FrameLayout navContainer;
     private Button btnStatusAction;
     private View fabAdd;
@@ -316,6 +317,9 @@ public class MainActivity extends Activity {
         findViewById(R.id.settings_log_cleanup_row).setOnClickListener(v -> showLogCleanupDialog());
         findViewById(R.id.settings_check_update_row).setOnClickListener(v -> showCheckUpdateDialog());
         findViewById(R.id.settings_backup_row).setOnClickListener(v -> showExportImportDialog());
+        // 1.0.162：矩形按压晕开（fg_press_tint）已删——真机上按下去会出灰色正方形。
+        // 行/页签/筛选 pill 不再盖按压层；卡片与小按钮的圆角版晕开（与元素同弧度）
+        // 在 renderServices/renderTasks/smallButton 里另行挂。
         // root 方式发通知要走这个包的通知权限（Android 13+）：没开就弹一次系统授权，
         // 拒绝了也不再追问，守护进程发通知失败只记日志。
         requestNotificationPermission();
@@ -499,6 +503,7 @@ public class MainActivity extends Activity {
         tabIndicatorAnim.setInterpolator(new OvershootInterpolator(1.6f));
         tabIndicatorAnim.start();
         tabIndicator.setY(y);
+        // 1.0.163：横向拉伸已删（scaleX 会把 pill 圆角拉扁，顶边变成横线）；只留 x 位移。
     }
 
     /** 状态卡标题直接写状态（参考 2.0.x 的 A 布局），不再用徽章；
@@ -1176,6 +1181,8 @@ public class MainActivity extends Activity {
             card.setOrientation(LinearLayout.VERTICAL);
             card.setBackgroundResource(R.drawable.bg_glass_card);
             card.setElevation(0f);
+            // 1.0.160：卡片按压晕开（20dp 圆角版，与卡片同弧度）。
+            card.setForeground(getDrawable(R.drawable.fg_press_tint_card));
             card.setPadding(dp(20), dp(14), dp(20), dp(14));
             card.setTag(s.id); // 1.0.131：拖拽时按 tag 认出可见卡片的服务 id
             card.addView(serviceSection(s));
@@ -1288,6 +1295,7 @@ public class MainActivity extends Activity {
         // 点本行展开/收起操作按钮；开关和五个按钮自己会吃掉点击，不会误触展开。
         sec.setClickable(true);
         sec.setOnClickListener(v -> {
+            // 1.0.165：回到 1.0.159 的无动画即时展开——只切换展开态、重建，按钮行立即出现/消失。
             expandedSvcId = s.id.equals(expandedSvcId) ? null : s.id;
             renderServices();
         });
@@ -1394,7 +1402,8 @@ public class MainActivity extends Activity {
         // 操作按钮（1.0.66）：默认收起，只有展开的卡片才显示，前面加一条细分隔线。
         // 点卡片切换展开；开关拨动不触发展开。收起时直接返回，已放弃重启红字仍在上面常显。
         if (expandedSvcId == null || !expandedSvcId.equals(s.id)) return sec;
-        sec.addView(thinDivider());
+        View expandDiv = thinDivider();
+        sec.addView(expandDiv);
         // 五个等分按钮：日志 / 调参 / 重启 / 编辑 / 删除。
         // 1.0.84 起：填了面板地址的服务多一个“UI”按钮（日志/调参/UI/
         // 重启/编辑/删除，共六个等分），点开全屏看这个二进制自带的网页面板；
@@ -1749,6 +1758,8 @@ public class MainActivity extends Activity {
             card.setOrientation(LinearLayout.VERTICAL);
             card.setBackgroundResource(R.drawable.bg_glass_card);
             card.setElevation(0f);
+            // 1.0.160：卡片按压晕开（20dp 圆角版，与卡片同弧度）。
+            card.setForeground(getDrawable(R.drawable.fg_press_tint_card));
             card.setPadding(dp(20), dp(8), dp(20), dp(8));
             card.addView(taskSection(t));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -1773,6 +1784,7 @@ public class MainActivity extends Activity {
         // 点本行展开/收起操作按钮；开关和四个按钮自己会吃掉点击，不会误触展开。
         sec.setClickable(true);
         sec.setOnClickListener(v -> {
+            // 1.0.165：回到 1.0.159 的无动画即时展开——只切换展开态、重建，按钮行立即出现/消失。
             expandedTaskId = t.id.equals(expandedTaskId) ? null : t.id;
             renderTasks();
         });
@@ -1840,7 +1852,8 @@ public class MainActivity extends Activity {
         // 点卡片切换展开；开关拨动不触发展开。收起时直接返回。
         if (expandedTaskId == null || !expandedTaskId.equals(t.id)) return sec;
         // 按钮一行四个等分（1.0.54 起，紧凑版）：运行/日志/编辑/删除，中间一道分隔线。
-        sec.addView(thinDivider());
+        View taskDiv = thinDivider();
+        sec.addView(taskDiv);
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
         btns.setPadding(0, dp(12), 0, 0);
@@ -1911,6 +1924,8 @@ public class MainActivity extends Activity {
         b.setEllipsize(android.text.TextUtils.TruncateAt.END);
         b.setTextColor(getColor(R.color.text_primary));
         b.setBackgroundResource(R.drawable.bg_chip);
+        // 1.0.160：按钮按压晕开（16dp 圆角版，与 bg_chip 同弧度）。
+        b.setForeground(getDrawable(R.drawable.fg_press_tint_chip));
         b.setStateListAnimator(null);
         b.setElevation(0f);
         b.setPadding(dp(8), 0, dp(8), 0);
@@ -2120,7 +2135,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("取消", null)
                 .create();
         UiHelper.blurBehind(this, d);
-        // 1.0.61：弹窗本身也用玻璃底（圆角 28dp），背后仍是 blurBehind 的真模糊。
+        // 1.0.61：弹窗本身也用玻璃底（圆角 20dp），背后仍是 blurBehind 的真模糊。
         if (d.getWindow() != null) d.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
         d.show();
     }
@@ -3202,6 +3217,8 @@ public class MainActivity extends Activity {
         b.setSingleLine(true);
         b.setTextColor(getColor(R.color.text_primary));
         b.setBackgroundResource(R.drawable.bg_chip);
+        // 1.0.160：按钮按压晕开（16dp 圆角版，与 bg_chip 同弧度）。
+        b.setForeground(getDrawable(R.drawable.fg_press_tint_chip));
         b.setStateListAnimator(null);
         b.setElevation(0f);
         b.setPadding(dp(10), 0, dp(10), 0);

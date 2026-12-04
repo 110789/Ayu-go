@@ -23,19 +23,19 @@
     <color name="tab_selected_text">#3482ff</color>
 
     <!-- 卡片：白底 + 浅灰描边；数字格/筛选条底：浅灰蓝；按钮是浅灰 tonal -->
-    <color name="glass_fill">#85ffffff</color>
+    <color name="glass_fill">#66ffffff</color>
     <!-- 1.0.147：状态提示条专用不透明底（白卡同色）；旧 glass_fill 只有约
          52% 不透明，底下的行会透出来和条里文字重合。深色版在 values-night -->
     <color name="status_bar_fill">#ffffff</color>
     <color name="glass_border">#dfe2e9</color>
     <color name="glass_chip_fill">#1a3b4f9e</color>
     <color name="glass_chip_border">#8cffffff</color>
-    <color name="nav_glass_fill">#d6ffffff</color>
+    <color name="nav_glass_fill">#b3ffffff</color>
     <color name="divider">#26394a80</color>
 
     <!-- 磨砂卡片底（1.0.50 起）：90% 白，透一点底下的渐变，深色版在 values-night；
          1.0.62 起加到 70% 白；1.0.63 起回调到 60% 白——70% 太实，后面光斑透不出来 -->
-    <color name="glass_card_fill">#99ffffff</color>
+    <color name="glass_card_fill">#73ffffff</color>
 
     <!-- 状态芯片：开 = 淡蓝底 + 蓝字，关 = 透明底灰字灰边 -->
     <color name="chip_on_bg">#263482ff</color>
@@ -51,18 +51,26 @@
     <color name="input_border">#8cffffff</color>
 
     <!-- 1.0.67 起浅色背景改回很浅的灰（按用户发的 v2 图）：纯白底上白卡连边都看不见，
-         卡片描边也改成可见的浅灰，免得整页只剩浮着的字。深色仍见 values-night -->
-    <color name="gradient_top">#f7f7fb</color>
-    <color name="gradient_mid">#f6f6f8</color>
-    <color name="gradient_bottom">#eef0f6</color>
-    <color name="blob_a">#ffffffff</color>
-    <color name="blob_b">#ffffffff</color>
-    <color name="blob_c">#ffffffff</color>
-    <color name="glass_sheen_start">#8cffffff</color>
+         卡片描边也改成可见的浅灰，免得整页只剩浮着的字。深色仍见 values-night
+         1.0.162：底渐变改成看得见的淡彩（上淡蓝、中淡绿、下淡紫），一眼能看出颜色，
+         仍是浅色、不刺眼；光斑与卡片透明度沿用 1.0.161。 -->
+    <color name="gradient_top">#d9eafc</color>
+    <color name="gradient_mid">#e9f6ef</color>
+    <color name="gradient_bottom">#eae5fa</color>
+    <color name="blob_a">#b3cfe8ff</color>
+    <color name="blob_b">#b3c8f0e0</color>
+    <color name="blob_c">#b3e8ddf5</color>
+    <color name="glass_sheen_start">#d9ffffff</color>
     <color name="glass_sheen_end">#00ffffff</color>
-    <color name="glass_pill_fill">#8cffffff</color>
+    <color name="glass_pill_fill">#66ffffff</color>
     <!-- 液态玻璃（1.0.61 起）：底暗边 + 斜向反光；1.0.62 起斜向反光加亮、底暗边停用（卡片黑影就是它） -->
-    <color name="glass_sheen_diag">#73ffffff</color>
+    <color name="glass_sheen_diag">#a6ffffff</color>
+    <!-- 1.0.160：液态玻璃加强——顶部高光边（亮线）与底部镜面边，静态预渲染，
+         只加在 drawable 的 layer 里，不逐帧重算；深色版在 values-night -->
+    <color name="glass_edge_top">#ffffffff</color>
+    <color name="glass_edge_bottom">#e6ffffff</color>
+    <!-- 1.0.160：按压晕开——按下去盖一层同色 7% 淡色（浅色黑 7%，深色白 7%） -->
+    <color name="press_tint">#12000000</color>
     <!-- 主按钮去蓝（1.0.114 起）：中性底 + 灰边，不再是蓝渐变 -->
     <color name="btn_neutral_top">#ffffff</color>
     <color name="btn_neutral_bg">#f4f4f6</color>
@@ -105,7 +113,7 @@
     <!-- 1.0.138：磨砂绿状态卡（KSU 结构 + 玻璃表面）：半透明绿 tint 盖在渐变底上，
          仍一眼看出是绿的、表示“工作正常”；深色版在 values-night。
          绿勾圆圈：圆弧 + 勾都用 #36D167（KSU 的绿），底圈是淡绿。 -->
-    <color name="status_green_fill">#ccdffae4</color>
+    <color name="status_green_fill">#b3dffae4</color>
     <color name="check_green">#36d167</color>
     <color name="check_green_track">#b7ebc9</color>
 </resources>

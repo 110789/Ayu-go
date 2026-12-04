@@ -5,19 +5,33 @@
         <shape android:shape="rectangle">
             <solid android:color="@color/glass_card_fill" />
             <stroke android:width="1dp" android:color="@color/glass_border" />
-            <corners android:radius="32dp" />
+            <corners android:radius="20dp" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
             <gradient android:type="linear" android:angle="270" android:startColor="@color/glass_sheen_start" android:centerColor="@color/glass_sheen_end" android:endColor="@color/glass_sheen_end" android:centerY="0.55" />
-            <corners android:radius="32dp" />
+            <corners android:radius="20dp" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
             <gradient android:type="linear" android:angle="315" android:startColor="#00000000" android:centerColor="@color/glass_sheen_diag" android:endColor="#00000000" android:centerX="0.42" android:centerY="0.42" />
-            <corners android:radius="32dp" />
+            <corners android:radius="20dp" />
+        </shape>
+    </item>
+    <!-- 1.0.161：顶部高光边——亮线只聚在顶部约 10% 高度内，液体玻璃的上缘反光 -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:type="linear" android:angle="270" android:startColor="@color/glass_edge_top" android:centerColor="#00000000" android:endColor="#00000000" android:centerY="0.14" />
+            <corners android:radius="20dp" />
+        </shape>
+    </item>
+    <!-- 1.0.161：底部镜面边——亮线只聚在底部约 10% 高度内 -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:type="linear" android:angle="90" android:startColor="@color/glass_edge_bottom" android:centerColor="#00000000" android:endColor="#00000000" android:centerY="0.14" />
+            <corners android:radius="20dp" />
         </shape>
     </item>
 </layer-list>

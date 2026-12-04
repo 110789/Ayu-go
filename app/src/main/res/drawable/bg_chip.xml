@@ -20,4 +20,17 @@
             <corners android:radius="16dp" />
         </shape>
     </item>
+    <!-- 1.0.161：顶部高光边 + 底部镜面边（与 bg_glass_card 同款做法，弧度 16dp） -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:type="linear" android:angle="270" android:startColor="@color/glass_edge_top" android:centerColor="#00000000" android:endColor="#00000000" android:centerY="0.14" />
+            <corners android:radius="16dp" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:type="linear" android:angle="90" android:startColor="@color/glass_edge_bottom" android:centerColor="#00000000" android:endColor="#00000000" android:centerY="0.14" />
+            <corners android:radius="16dp" />
+        </shape>
+    </item>
 </layer-list>

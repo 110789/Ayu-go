@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Miuix 风格·深色（1.0.40 起）：#161618 底 + #232326 卡 + 提亮的蓝 #5c9bff；
+    <!-- Miuix 风格·深色（1.0.40 起）：#000000 底 + #1c1c1e 卡 + 提亮的蓝 #5c9bff；
          大按钮保持和浅色一样的 #3482ff（dict 深色截图里开始处理按钮就是这个蓝）。
          系统深色时自动用这份。卡片没有阴影，只靠描边区分。 -->
     <color name="brand_blue">#5c9bff</color>
@@ -21,19 +21,19 @@
     <color name="tab_selected_text">#5c9bff</color>
 
     <!-- 卡片：深灰底 + 灰描边；数字格/筛选条底：深灰；按钮是深灰 tonal -->
-    <color name="glass_fill">#29ffffff</color>
-    <!-- 1.0.147：状态提示条专用不透明底（深色卡同色 #232326）；旧 glass_fill
+    <color name="glass_fill">#ff1c1c1e</color>
+    <!-- 1.0.147：状态提示条专用不透明底（深色卡同色 #1c1c1e）；旧 glass_fill
          只有 16% 不透明，底下的行会透出来和条里文字重合 -->
-    <color name="status_bar_fill">#232326</color>
+    <color name="status_bar_fill">#ff1c1c1e</color>
     <color name="glass_border">#40ffffff</color>
     <color name="glass_chip_fill">#33000000</color>
     <color name="glass_chip_border">#2effffff</color>
-    <color name="nav_glass_fill">#e6232326</color>
+    <color name="nav_glass_fill">#ff1c1c1e</color>
     <color name="divider">#26ffffff</color>
 
     <!-- 磨砂卡片底（深色版，1.0.50 起）：80% 深灰；1.0.62 起加到 25% 白；1.0.63 起回调到 20% 白，让光斑透出来；
-         1.0.67 起改成深灰实底（按用户发的 v2 图）：20% 白在深色渐变上糊成一大块浅灰板子，深色卡片就该是深的 -->
-    <color name="glass_card_fill">#cc232326</color>
+         1.0.67 起改成深灰实底（按用户发的 v2 图）：20% 白在深色渐变上糊成一大块浅灰板子，深色卡片就该是深的；1.0.166 起按 KSU 风格改成实心 #1c1c1e -->
+    <color name="glass_card_fill">#ff1c1c1e</color>
 
     <!-- 状态芯片：开 = 深蓝底 + 亮蓝字，关 = 透明底灰字灰边 -->
     <color name="chip_on_bg">#405c9bff</color>
@@ -51,23 +51,29 @@
     <color name="gradient_top">#000000</color>
     <color name="gradient_mid">#000000</color>
     <color name="gradient_bottom">#000000</color>
-    <color name="blob_a">#00000000</color>
-    <color name="blob_b">#00000000</color>
-    <color name="blob_c">#00000000</color>
-    <color name="glass_sheen_start">#33ffffff</color>
+    <color name="blob_a">#26ffffff</color>
+    <color name="blob_b">#26ffffff</color>
+    <color name="blob_c">#26ffffff</color>
+    <color name="glass_sheen_start">#26ffffff</color>
     <color name="glass_sheen_end">#00ffffff</color>
     <color name="glass_pill_fill">#33ffffff</color>
     <!-- 液态玻璃（1.0.61 起）：底暗边 + 斜向反光；1.0.62 起斜向反光加亮、底暗边停用 -->
-    <color name="glass_sheen_diag">#33ffffff</color>
+    <color name="glass_sheen_diag">#1fffffff</color>
+    <!-- 1.0.160：液态玻璃加强——顶部高光边（亮线）与底部镜面边（深色版，亮度压低，免得糊成白板）
+         1.0.162：暗色高光还是太亮太宽、像金属包边——顶部只剩约 12% 的细线、底部亮边整条去掉、顶光/斜光同步减弱 -->
+    <color name="glass_edge_top">#1fffffff</color>
+    <color name="glass_edge_bottom">#00000000</color>
+    <!-- 1.0.160：按压晕开——深色版按下去盖一层白 7% -->
+    <color name="press_tint">#12ffffff</color>
     <!-- 主按钮去蓝（1.0.114 起）：中性底 + 灰边，不再是蓝渐变 -->
     <color name="btn_neutral_top">#333338</color>
     <color name="btn_neutral_bg">#2c2c30</color>
     <color name="btn_neutral_border">#44444a</color>
     <color name="switch_off">#40ffffff</color>
     <color name="switch_on">#30d158</color>
-    <color name="status_off_fill">#1fffffff</color>
-    <!-- 1.0.138：磨砂绿状态卡·深色版：半透明深绿 tint；绿勾圆圈同色。 -->
-    <color name="status_green_fill">#cc1a3825</color>
+    <color name="status_off_fill">#ff1c1c1e</color>
+    <!-- 1.0.138：状态卡·深色版（1.0.166 起 KSU 风格）：实心深绿 #1a3a2a；绿勾圆圈同色。 -->
+    <color name="status_green_fill">#ff1a3a2a</color>
     <color name="check_green">#36d167</color>
     <color name="check_green_track">#1e4d33</color>
     <!-- 顶栏新设计（1.0.72 起，按用户发的图）：圆环 + 两个小卡片 + 波纹线 -->

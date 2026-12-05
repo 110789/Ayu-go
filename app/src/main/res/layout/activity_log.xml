@@ -32,7 +32,8 @@
             android:textColor="@color/log_text"
             android:textSize="12sp"
             android:typeface="monospace"
-            android:lineSpacingExtra="2dp" />
+            android:lineSpacingExtra="2dp"
+            android:textIsSelectable="true" />
     </ScrollView>
 
     <LinearLayout
@@ -66,6 +67,21 @@
             android:layout_marginEnd="5dp"
             android:background="@drawable/bg_button_secondary"
             android:text="清理"
+            android:textSize="15sp"
+            android:textColor="@color/text_primary" />
+
+        <!-- 1.0.167：复制全部日志 -->
+        <Button
+            android:stateListAnimator="@null"
+            android:elevation="0dp"
+            android:id="@+id/btn_copy_all_log"
+            android:layout_width="0dp"
+            android:layout_height="50dp"
+            android:layout_weight="1"
+            android:layout_marginStart="5dp"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/bg_button_secondary"
+            android:text="复制全部"
             android:textSize="15sp"
             android:textColor="@color/text_primary" />
 

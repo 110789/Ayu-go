@@ -26,6 +26,12 @@
         android:layout_height="match_parent"
         android:scrollbars="none">
 
+        <!-- 1.0.167：底部留白 108dp → 168dp。FAB 高 56dp、底边距 96dp，顶边在
+             屏幕底上 152dp 处；旧 108dp 只够越过底部导航（约 91dp），最后
+             一张卡的底部 44dp 仍被 FAB 盖住，删除按钮点不到。168dp = 152dp + 16dp
+             余量，最后一张卡能完全滚到 FAB 和导航上方。留白在滚动内容里，
+             底部上滑仍能滚动，FAB 的下滑隐藏照常触发。四页共用这一个容器，
+             服务列表同理受益。 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -33,7 +39,7 @@
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
             android:paddingTop="16dp"
-            android:paddingBottom="108dp">
+            android:paddingBottom="168dp">
 
             <!-- 主页：只放实时状态（1.0.138 起新页；服务列表搬到服务页） -->
             <LinearLayout

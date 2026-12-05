@@ -1835,10 +1835,23 @@ public class MainActivity extends Activity {
         sec.addView(row);
 
         TextView meta = new TextView(this);
-        meta.setText("触发：" + (t.text == null || t.text.isEmpty() ? t.trigger : t.text)
+        // 1.0.167：只给“结果 rc=X”这一段上色（ForegroundColorSpan），其余文字不动。
+        // rc=0 / 未跑过（"-"）保持 text_secondary；rc=2 琥珀色；其他非零红色。
+        String rcStr = t.lastUnix > 0 ? String.valueOf(t.lastRc) : "-";
+        String metaText = "触发：" + (t.text == null || t.text.isEmpty() ? t.trigger : t.text)
                 + " · 上次：" + Models.fmtTime(t.lastUnix)
-                + " · 结果 rc=" + (t.lastUnix > 0 ? t.lastRc : "-")
-                + (t.running ? " · 正在运行" : ""));
+                + " · 结果 rc=" + rcStr
+                + (t.running ? " · 正在运行" : "");
+        android.text.SpannableStringBuilder metaSb =
+                new android.text.SpannableStringBuilder(metaText);
+        if (t.lastUnix > 0 && t.lastRc != 0) {
+            int rcStart = metaText.indexOf("结果 rc=");
+            int rcEnd = rcStart + "结果 rc=".length() + rcStr.length();
+            metaSb.setSpan(new android.text.style.ForegroundColorSpan(getColor(
+                    t.lastRc == 2 ? R.color.pill_warn_text : R.color.danger)),
+                    rcStart, rcEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        meta.setText(metaSb);
         meta.setTextSize(12.5f);
         meta.setTextColor(getColor(R.color.text_secondary));
         meta.setLineSpacing(0, 1.4f);

@@ -50,16 +50,16 @@
     <!-- 兼容旧名字（有引用残留时仍显示正确） -->
     <color name="input_border">#8cffffff</color>
 
-    <!-- 1.0.67 起浅色背景改回很浅的灰（按用户发的 v2 图）：纯白底上白卡连边都看不见，
-         卡片描边也改成可见的浅灰，免得整页只剩浮着的字。深色仍见 values-night
-         1.0.162：底渐变改成看得见的淡彩（上淡蓝、中淡绿、下淡紫），一眼能看出颜色，
-         仍是浅色、不刺眼；光斑与卡片透明度沿用 1.0.161。 -->
-    <color name="gradient_top">#d9eafc</color>
-    <color name="gradient_mid">#e9f6ef</color>
-    <color name="gradient_bottom">#eae5fa</color>
-    <color name="blob_a">#b3cfe8ff</color>
-    <color name="blob_b">#b3c8f0e0</color>
-    <color name="blob_c">#b3e8ddf5</color>
+    <!-- 1.0.172：浅色背景改纯白，用户看腻了原来的淡蓝/淡绿/淡紫渐变。
+         三段渐变全写白色、三个漂移光斑全透明（DriftingSpotsView 见光斑全透明
+         就不起 ticker，顺带省电）；卡片靠原有浅灰描边和白色底区分。
+         深色仍见 values-night，纯黑底不变。 -->
+    <color name="gradient_top">#ffffff</color>
+    <color name="gradient_mid">#ffffff</color>
+    <color name="gradient_bottom">#ffffff</color>
+    <color name="blob_a">#00000000</color>
+    <color name="blob_b">#00000000</color>
+    <color name="blob_c">#00000000</color>
     <color name="glass_sheen_start">#d9ffffff</color>
     <color name="glass_sheen_end">#00ffffff</color>
     <color name="glass_pill_fill">#66ffffff</color>
@@ -84,7 +84,7 @@
     <color name="icon_pulse">#1faa6b</color>
     <color name="icon_stop">#e5484d</color>
     <!-- 面板画布底色（A6-P2-5）：跟随深浅，浅色 #F5F5F7、深色 #000000 -->
-    <color name="panel_bg">#F5F5F7</color>
+    <color name="panel_bg">#ffffff</color>
     <color name="icon_circle_green_bg">#e6f6ee</color>
     <color name="icon_circle_red_bg">#fdecec</color>
     <color name="pill_fill">#ffffff</color>

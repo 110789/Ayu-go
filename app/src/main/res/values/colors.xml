@@ -10,7 +10,7 @@
     <color name="text_primary">#181a20</color>
     <color name="text_secondary">#181a20</color>
     <color name="text_muted">#181a20</color>
-    <color name="log_bg">#ffffff</color>
+    <color name="log_bg">#f6f7f9</color>
     <color name="log_text">#181a20</color>
 
     <color name="danger">#e5484d</color>
@@ -23,24 +23,24 @@
     <color name="tab_selected_text">#3482ff</color>
 
     <!-- 卡片：白底 + 浅灰描边；数字格/筛选条底：浅灰蓝；按钮是浅灰 tonal -->
-    <!-- 1.0.174（B 版，用户改选）：纯白底 + 纯白实卡 + 深描边 #C6CCD8，
-         卡片/导航/弹窗/日志/状态条统一这一套，轮廓靠描边；卡内小按钮与
-         筛选 pill 用浅灰 #F6F7F9 和白卡区分。玻璃高光层（sheen/diag/edge）
-         浅色全关，免得白高光把描边洗没。深色见 values-night：
-         纯黑底 + #161618 近黑卡 + 28% 白描边，同一逻辑。 -->
-    <color name="glass_fill">#ffffff</color>
+    <!-- 1.0.175（无轮廓 A 版，用户选定）：纯白底 + 浅灰面 #F6F7F9，
+         卡片/导航/弹窗/日志/状态条统一这一套，所有描边色全透明、没有轮廓，
+         靠底色分块；卡内小按钮与筛选 pill 用纯白和灰面区分。玻璃高光层
+         （sheen/diag/edge）浅色全关。深色见 values-night（C 版）：
+         纯黑底 + #1C1C1E 深灰面，同样无描边。行间分隔线保留。 -->
+    <color name="glass_fill">#f6f7f9</color>
     <!-- 1.0.147：状态提示条专用不透明底（白卡同色）；旧 glass_fill 只有约
          52% 不透明，底下的行会透出来和条里文字重合。深色版在 values-night -->
-    <color name="status_bar_fill">#ffffff</color>
-    <color name="glass_border">#c6ccd8</color>
+    <color name="status_bar_fill">#f6f7f9</color>
+    <color name="glass_border">#00000000</color>
     <color name="glass_chip_fill">#1a3b4f9e</color>
-    <color name="glass_chip_border">#c6ccd8</color>
-    <color name="nav_glass_fill">#ffffff</color>
+    <color name="glass_chip_border">#00000000</color>
+    <color name="nav_glass_fill">#f6f7f9</color>
     <color name="divider">#26394a80</color>
 
     <!-- 磨砂卡片底（1.0.50 起）：90% 白，透一点底下的渐变，深色版在 values-night；
          1.0.62 起加到 70% 白；1.0.63 起回调到 60% 白——70% 太实，后面光斑透不出来 -->
-    <color name="glass_card_fill">#ffffff</color>
+    <color name="glass_card_fill">#f6f7f9</color>
 
     <!-- 状态芯片：开 = 淡蓝底 + 蓝字，关 = 透明底灰字灰边 -->
     <color name="chip_on_bg">#263482ff</color>
@@ -53,7 +53,7 @@
     <!-- 主按钮：蓝底白字 -->
 
     <!-- 兼容旧名字（有引用残留时仍显示正确） -->
-    <color name="input_border">#c6ccd8</color>
+    <color name="input_border">#00000000</color>
 
     <!-- 1.0.172：浅色背景改纯白，用户看腻了原来的淡蓝/淡绿/淡紫渐变。
          三段渐变全写白色、三个漂移光斑全透明（DriftingSpotsView 见光斑全透明
@@ -67,7 +67,7 @@
     <color name="blob_c">#00000000</color>
     <color name="glass_sheen_start">#00000000</color>
     <color name="glass_sheen_end">#00ffffff</color>
-    <color name="glass_pill_fill">#f6f7f9</color>
+    <color name="glass_pill_fill">#ffffff</color>
     <!-- 液态玻璃（1.0.61 起）：底暗边 + 斜向反光；1.0.62 起斜向反光加亮、底暗边停用（卡片黑影就是它） -->
     <color name="glass_sheen_diag">#00000000</color>
     <!-- 1.0.160：液态玻璃加强——顶部高光边（亮线）与底部镜面边，静态预渲染，
@@ -79,7 +79,7 @@
     <!-- 主按钮去蓝（1.0.114 起）：中性底 + 灰边，不再是蓝渐变 -->
     <color name="btn_neutral_top">#ffffff</color>
     <color name="btn_neutral_bg">#f4f4f6</color>
-    <color name="btn_neutral_border">#c6ccd8</color>
+    <color name="btn_neutral_border">#00000000</color>
     <color name="switch_off">#40808db8</color>
     <color name="switch_on">#34c759</color>
     <!-- 顶栏新设计（1.0.72 起，按用户发的图）：圆环 + 两个小卡片 + 波纹线 -->
@@ -92,8 +92,8 @@
     <color name="panel_bg">#ffffff</color>
     <color name="icon_circle_green_bg">#e6f6ee</color>
     <color name="icon_circle_red_bg">#fdecec</color>
-    <color name="pill_fill">#f6f7f9</color>
-    <color name="pill_border">#c6ccd8</color>
+    <color name="pill_fill">#ffffff</color>
+    <color name="pill_border">#00000000</color>
     <color name="pill_selected_fill">#e8f1ff</color>
     <color name="pill_red_fill">#fdecec</color>
     <color name="pill_warn_bg">#fdebc8</color>

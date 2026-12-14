@@ -7,7 +7,7 @@
          滚动时不留残影），只靠描边和底色区分；导航栏悬浮，不滚，不怕残影。 -->
     <color name="brand_blue">#3482ff</color>
 
-    <color name="text_primary">#111111</color>
+    <color name="text_primary">#000000</color>
     <color name="text_secondary">#6f6f6f</color>
     <color name="text_muted">#9a9a9a</color>
     <color name="log_bg">#ffffff</color>
@@ -18,9 +18,9 @@
     <color name="dot_stopped">#aeb4c8</color>
 
     <!-- 状态卡：白底 + 黑字；选中页签 pill：淡蓝底 + 蓝字 -->
-    <color name="status_card_text">#181a20</color>
+    <color name="status_card_text">#000000</color>
     <color name="tab_selected_bg">#00000000</color>
-    <color name="tab_selected_text">#111111</color>
+    <color name="tab_selected_text">#000000</color>
 
     <!-- 卡片：白底 + 浅灰描边；数字格/筛选条底：浅灰蓝；按钮是浅灰 tonal -->
     <!-- 1.0.177（KSU 配色，用户按 KSU 主页截图选定）：#F7F7F7 浅灰底 +

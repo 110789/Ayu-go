@@ -205,11 +205,6 @@
                             android:visibility="gone" />
                     </LinearLayout>
 
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginStart="36dp"
-                        android:background="@color/divider" />
 
                     <LinearLayout
                         android:id="@+id/home_task_row"
@@ -255,11 +250,6 @@
                         </LinearLayout>
                     </LinearLayout>
 
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginStart="36dp"
-                        android:background="@color/divider" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -302,11 +292,6 @@
                         </LinearLayout>
                     </LinearLayout>
 
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginStart="36dp"
-                        android:background="@color/divider" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -398,11 +383,6 @@
 
                     </LinearLayout>
 
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginStart="36dp"
-                        android:background="@color/divider" />
 
                     <LinearLayout
                         android:id="@+id/home_github_row"
@@ -544,7 +524,7 @@
                     android:orientation="vertical" />
             </LinearLayout>
 
-            <!-- 设置页（1.0.138 起 Miuix 偏好列表：图标 + 标题 + 摘要的行，行间分隔线；
+            <!-- 设置页（1.0.138 起 Miuix 偏好列表：图标 + 标题 + 摘要的行，行间只靠留白、无分隔线；
                  配置目录与监督间隔的输入框改成箭头行 + 弹窗；版本放页底小字）。 -->
             <LinearLayout
                 android:id="@+id/page_settings"
@@ -619,11 +599,6 @@
                             android:track="@drawable/switch_track" />
                     </LinearLayout>
 
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginStart="36dp"
-                        android:background="@color/divider" />
 
                     <LinearLayout
                         android:id="@+id/settings_root_row"
@@ -672,11 +647,6 @@
                         </LinearLayout>
                     </LinearLayout>
 
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginStart="36dp"
-                        android:background="@color/divider" />
 
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -723,11 +693,6 @@
                         </LinearLayout>
                     </LinearLayout>
 
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginStart="36dp"
-                        android:background="@color/divider" />
 
                     <LinearLayout
                         android:id="@+id/settings_reload_row"
@@ -897,11 +862,6 @@
 
                     </LinearLayout>
 
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginStart="36dp"
-                        android:background="@color/divider" />
 
                     <!-- 1.0.144：三行新功能（日志自动清理 / 检查更新 / 配置导出与导入）：
                          只有标题，无副文、无 >；1.0.145 起去掉标题右侧的橙色“新” pill。 -->
@@ -936,11 +896,6 @@
 
                     </LinearLayout>
 
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginStart="36dp"
-                        android:background="@color/divider" />
 
                     <LinearLayout
                         android:id="@+id/settings_check_update_row"
@@ -973,11 +928,6 @@
 
                     </LinearLayout>
 
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginStart="36dp"
-                        android:background="@color/divider" />
 
                     <LinearLayout
                         android:id="@+id/settings_backup_row"

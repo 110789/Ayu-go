@@ -1210,21 +1210,9 @@ public class MainActivity extends Activity {
     }
 
     /** 服务条目（1.0.67 起按用户发的 v2 图）：
-     *  全部服务共用一张大卡，行与行之间用细线分开；每行第一行是圆点 + 名字 +
+     *  全部服务共用一张大卡，行与行之间只靠留白分开、无分隔线；每行第一行是圆点 + 名字 +
      *  守护/自启蓝标签 + 右边开关（无展开箭头，点本行展开），第二行是 PID · 内存 · 运行；
      *  已放弃重启红字常显；展开后才显示五个操作按钮。 */
-    /** 卡片里的细分隔线（1.0.53 起服务卡用，1.0.54 起任务卡也用）：1dp 高，上面留 12dp 间距。 */
-    private View thinDivider() {
-        View div = new View(this);
-        div.setBackgroundColor(getColor(R.color.divider));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
-        lp.setMargins(0, dp(12), 0, 0);
-        div.setLayoutParams(lp);
-        return div;
-    }
-
-
     /** 服务卡名字后面的蓝标签（1.0.66，按用户发的图）：浅蓝底 + 蓝字，只在开启时显示。 */
     private TextView svcTag(String text) {
         TextView c = new TextView(this);
@@ -1399,11 +1387,9 @@ public class MainActivity extends Activity {
             sec.addView(giveUp);
         }
 
-        // 操作按钮（1.0.66）：默认收起，只有展开的卡片才显示，前面加一条细分隔线。
+        // 操作按钮（1.0.66）：默认收起，只有展开的卡片才显示，前面只留白、无分隔线（1.0.179）。
         // 点卡片切换展开；开关拨动不触发展开。收起时直接返回，已放弃重启红字仍在上面常显。
         if (expandedSvcId == null || !expandedSvcId.equals(s.id)) return sec;
-        View expandDiv = thinDivider();
-        sec.addView(expandDiv);
         // 五个等分按钮：日志 / 调参 / 重启 / 编辑 / 删除。
         // 1.0.84 起：填了面板地址的服务多一个“UI”按钮（日志/调参/UI/
         // 重启/编辑/删除，共六个等分），点开全屏看这个二进制自带的网页面板；
@@ -1773,7 +1759,7 @@ public class MainActivity extends Activity {
 
     /** 任务条目（Miuix：大卡里的一行）：图标 + 名字 + 开关；触发信息单独一行顶满宽；
      * 按钮一行四个等分（1.0.54 起，紧凑版）：运行叫“运行”不叫“立即运行”，四个两字钮一样宽。
-     * 1.0.137：默认收起，点本行展开后显示分隔线 + 四个操作按钮（和服务卡一样，同一时间只展开一张卡）。 */
+     * 1.0.137：默认收起，点本行展开后显示四个操作按钮（无分隔线）（和服务卡一样，同一时间只展开一张卡）。 */
     private LinearLayout taskSection(Models.Task t) {
         LinearLayout sec = new LinearLayout(this);
         sec.setOrientation(LinearLayout.VERTICAL);
@@ -1861,12 +1847,10 @@ public class MainActivity extends Activity {
         meta.setLayoutParams(mp);
         sec.addView(meta);
 
-        // 操作按钮（1.0.137）：默认收起，只有展开的卡片才显示，前面加一条细分隔线。
+        // 操作按钮（1.0.137）：默认收起，只有展开的卡片才显示，前面只留白、无分隔线（1.0.179）。
         // 点卡片切换展开；开关拨动不触发展开。收起时直接返回。
         if (expandedTaskId == null || !expandedTaskId.equals(t.id)) return sec;
-        // 按钮一行四个等分（1.0.54 起，紧凑版）：运行/日志/编辑/删除，中间一道分隔线。
-        View taskDiv = thinDivider();
-        sec.addView(taskDiv);
+        // 按钮一行四个等分（1.0.54 起，紧凑版）：运行/日志/编辑/删除。
         LinearLayout btns = new LinearLayout(this);
         btns.setOrientation(LinearLayout.HORIZONTAL);
         btns.setPadding(0, dp(12), 0, 0);

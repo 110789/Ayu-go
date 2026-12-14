@@ -32,7 +32,6 @@
     <color name="glass_chip_fill">#33000000</color>
     <color name="glass_chip_border">#00000000</color>
     <color name="nav_glass_fill">#ff1f1f22</color>
-    <color name="divider">#26ffffff</color>
 
     <!-- 磨砂卡片底（深色版，1.0.50 起）：80% 深灰；1.0.62 起加到 25% 白；1.0.63 起回调到 20% 白，让光斑透出来；
          1.0.67 起改成深灰实底（按用户发的 v2 图）：20% 白在深色渐变上糊成一大块浅灰板子，深色卡片就该是深的；1.0.166 起按 KSU 风格改成实心 #1c1c1e -->

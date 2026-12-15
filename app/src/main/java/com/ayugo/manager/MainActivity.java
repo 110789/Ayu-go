@@ -3173,37 +3173,28 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 配置导出与导入弹窗（1.0.156，备份功能已移除）：
-     *  紧凑卡片：标题 + 导出配置 / 导入配置两个同色等宽按钮并排居中，
-     *  右下角纯文字“关闭”。没有提示文字、没有备份列表。 */
+    /** 配置导出与导入弹窗（1.0.180）：标题 + 灰色说明 + 右下蓝色
+     *  文字按钮（取消 / 导出 / 导入），与全能影视备份弹窗同一套。 */
     private void showExportImportDialog() {
-        android.widget.LinearLayout layout = new android.widget.LinearLayout(this);
-        layout.setOrientation(android.widget.LinearLayout.VERTICAL);
-        int pad = dp(20);
-        layout.setPadding(pad, dp(8), pad, dp(4));
-        android.widget.Button exportBtn = chipButton("导出配置", v -> launchExportConfig());
-        android.widget.Button importBtn = chipButton("导入配置", v -> launchImportConfig());
-        android.widget.LinearLayout btnRow = new android.widget.LinearLayout(this);
-        btnRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        android.widget.LinearLayout.LayoutParams exportLp =
-                new android.widget.LinearLayout.LayoutParams(0, dp(48), 1);
-        exportLp.rightMargin = dp(6);
-        exportBtn.setLayoutParams(exportLp);
-        android.widget.LinearLayout.LayoutParams importLp =
-                new android.widget.LinearLayout.LayoutParams(0, dp(48), 1);
-        importLp.leftMargin = dp(6);
-        importBtn.setLayoutParams(importLp);
-        btnRow.addView(exportBtn);
-        btnRow.addView(importBtn);
-        layout.addView(btnRow);
         AlertDialog d = new AlertDialog.Builder(this)
                 .setTitle("配置导出与导入")
-                .setView(layout)
-                .setNegativeButton("关闭", null)
+                .setMessage("导出把服务、任务和设置存成一个文件；导入从配置文件恢复。")
+                .setNegativeButton("取消", null)
+                .setNeutralButton("导出", (dlg, which) -> launchExportConfig())
+                .setPositiveButton("导入", (dlg, which) -> launchImportConfig())
                 .create();
         UiHelper.blurBehind(this, d, null);
         if (d.getWindow() != null) d.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
         d.show();
+        boolean night = (getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        int blue = night ? 0xFF5C9BFF : 0xFF3482FF;
+        for (int which : new int[]{AlertDialog.BUTTON_NEGATIVE,
+                AlertDialog.BUTTON_NEUTRAL, AlertDialog.BUTTON_POSITIVE}) {
+            android.widget.Button b = d.getButton(which);
+            if (b != null) b.setTextColor(blue);
+        }
     }
 
     /** 弹窗里用的小按钮（bg_chip 底，48dp 高，复用 smallButton 的样式，不另造）。 */

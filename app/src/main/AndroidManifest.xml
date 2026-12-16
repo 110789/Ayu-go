@@ -1,10 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.ayugo.manager"
-    android:versionCode="182"
-    android:versionName="1.0.181">
+    android:versionCode="218"
+    android:versionName="1.0.217">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+
+    <!-- 应用模板（1.0.182）：添加应用服务时列已装应用。1.0.183 起
+         申请 QUERY_ALL_PACKAGES：真机（Android 17/ColorOS）上只靠
+         queries 声明读不到应用列表，侧载自用不走商店审核，直接要
+         全部包可见性。 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
     <!-- 通知权限（1.0.81 起补上）：之前只写了代码里弹授权，没在清单里
          声明这个权限，所以设置里的通知开关是灰的点不开、弹授权也弹

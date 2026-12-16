@@ -14,7 +14,7 @@ import (
 
 const appName = "Ayu-go"
 
-var version = "2.1.46"
+var version = "2.1.65"
 
 func main() {
 	args := os.Args[1:]

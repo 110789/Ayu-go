@@ -6,6 +6,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.os.Bundle;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -14,7 +15,9 @@ public class LogActivity extends Activity {
 
     private String path;
     private TextView logBody;
+    private ScrollView logScroll;
     private int loadSeq = 0; // J-P2-4：刷新序号，只让最新一次 load 的结果 setText
+    private boolean logLoaded = false; // 真日志已显示（复制时别把“加载中…”占位拷走）
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -24,11 +27,11 @@ public class LogActivity extends Activity {
         UiHelper.setupEdgeToEdge(this);
         UiHelper.applyInsets(findViewById(R.id.root_layout));
 
-
         String title = getIntent().getStringExtra("title");
         path = getIntent().getStringExtra("path");
         ((TextView) findViewById(R.id.log_title)).setText("日志 · " + (title == null ? "" : title));
         logBody = findViewById(R.id.log_body);
+        logScroll = findViewById(R.id.log_scroll);
 
         findViewById(R.id.btn_refresh_log).setOnClickListener(v -> load());
         findViewById(R.id.btn_clear_log).setOnClickListener(v -> confirmClear());
@@ -41,12 +44,36 @@ public class LogActivity extends Activity {
     }
 
     private void load() {
-        logBody.setText("加载中…");
+        if (path == null || path.isEmpty()) {
+            showLogText("没有日志文件", false);
+            return;
+        }
+        showLogText("加载中…", false);
         final int seq = ++loadSeq;
         new Thread(() -> {
             final String text = DaemonManager.tailLog(path, 300);
-            UiHelper.runOnUiSafe(this, () -> { if (seq == loadSeq) logBody.setText(text); });
+            UiHelper.runOnUiSafe(this, () -> {
+                if (seq != loadSeq) return;
+                // 读失败/空日志的文案不是日志内容：不可选中复制，
+                // “复制全部”也拦（logLoaded 只认真日志）。
+                boolean real = text != null && !text.isEmpty()
+                        && !text.startsWith("读日志失败")
+                        && !text.equals("没有日志文件")
+                        && !text.equals("日志还是空的");
+                showLogText(text == null ? "读日志失败" : text, real);
+                // 打开/刷新都滚到底部看最新一行（等布局完再滚）。
+                if (logScroll != null) {
+                    logScroll.post(() -> logScroll.fullScroll(android.view.View.FOCUS_DOWN));
+                }
+            });
         }).start();
+    }
+
+    /** 显示日志文本：真日志才可选中复制，占位/失败文案不可复制。 */
+    private void showLogText(String text, boolean copyable) {
+        logLoaded = copyable;
+        logBody.setTextIsSelectable(copyable);
+        logBody.setText(text);
     }
 
     private void toast(String s) {
@@ -56,7 +83,7 @@ public class LogActivity extends Activity {
     /** 1.0.167：复制全部日志文本。 */
     private void copyAll() {
         CharSequence text = logBody.getText();
-        if (text == null || text.length() == 0) {
+        if (!logLoaded || text == null || text.length() == 0) {
             toast("没有可复制的内容");
             return;
         }
@@ -65,7 +92,7 @@ public class LogActivity extends Activity {
 
     private void copyToClipboard(String s) {
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm == null) return;
+        if (cm == null) { toast("复制不了：剪贴板不可用"); return; }
         cm.setPrimaryClip(ClipData.newPlainText("ayu-log", s));
         toast("已复制");
     }
@@ -79,9 +106,7 @@ public class LogActivity extends Activity {
                 .setPositiveButton("清空", (d, w) -> doClear())
                 .setNegativeButton("取消", null)
                 .create();
-        UiHelper.blurBehind(LogActivity.this, dlg);
-        if (dlg.getWindow() != null) dlg.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
-        dlg.show();
+        UiHelper.showSolidDialog(dlg);
     }
 
     private void doClear() {

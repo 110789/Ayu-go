@@ -17,11 +17,11 @@ func TestGuardEventSchedulingRetainsOriginalFallbackInterval(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.markDesired(s.ID, true)
-	if got := d.supervisionInterval(); got != 180*time.Second {
+	if got := d.checkInterval(); got != 180*time.Second {
 		t.Fatal(got)
 	}
 	d.markDesired(s.ID, false)
-	if got := d.supervisionInterval(); got != 180*time.Second {
+	if got := d.checkInterval(); got != 180*time.Second {
 		t.Fatal(got)
 	}
 }

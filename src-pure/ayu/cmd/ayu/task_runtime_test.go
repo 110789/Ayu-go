@@ -115,6 +115,7 @@ func TestExecTaskFailWithNotifyDoesNotBreak(t *testing.T) {
 	d := logsTestDaemon(t)
 	task := Task{ID: "failtask", Name: "失败任务", Trigger: "daily@08:30", Cmd: "exit 3", TimeoutSec: 10}
 	code, _ := d.execTask(task, true)
+	flushNotifyQueue() // 通知异步发：等它写完 token 再让 TempDir 清理
 	if code != 3 {
 		t.Fatalf("失败任务应该返回退出码 3，得到 %d", code)
 	}

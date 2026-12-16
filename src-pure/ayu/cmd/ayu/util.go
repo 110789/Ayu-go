@@ -114,11 +114,16 @@ func trimLog(path string) {
 }
 
 type tailBuf struct {
+	// mu 保护 b：任务超时且进程卡 D-state 时，主 goroutine 会在
+	// exec 拷贝 goroutine 还在写的同时读 String()，无锁是竞态。
+	mu  sync.Mutex
 	b   []byte
 	max int
 }
 
 func (t *tailBuf) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.b = append(t.b, p...)
 	if len(t.b) > t.max {
 		keep := t.b[len(t.b)-t.max:]
@@ -136,6 +141,8 @@ func (t *tailBuf) Write(p []byte) (int, error) {
 }
 
 func (t *tailBuf) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	return string(t.b)
 }
 
@@ -243,26 +250,29 @@ func portUp(port int) bool {
 	if port <= 0 {
 		return false
 	}
-	found := make(chan struct{}, 2)
+	// 每路都回传结果：任一通立即认通，两路都立即被拒也立即判
+	// 不通。旧写法只在成功时发信号，端口关闭时必等满 350ms，
+	// report/启动守卫/waitReady 每查一次就被拖一次。
+	found := make(chan bool, 2)
 	for _, host := range []string{"127.0.0.1", "::1"} {
 		go func(host string) {
 			c, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 300*time.Millisecond)
 			if err == nil {
 				c.Close()
-				select {
-				case found <- struct{}{}:
-				default:
-				}
+				found <- true
+				return
 			}
+			found <- false
 		}(host)
 	}
-	// 两路都回（或 300ms+ 余量后）再判：只要一路通就认通。
 	timeout := time.NewTimer(350 * time.Millisecond)
 	defer timeout.Stop()
 	for i := 0; i < 2; i++ {
 		select {
-		case <-found:
-			return true
+		case ok := <-found:
+			if ok {
+				return true
+			}
 		case <-timeout.C:
 			return false
 		}

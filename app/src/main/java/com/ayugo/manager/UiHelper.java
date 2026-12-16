@@ -16,11 +16,12 @@ public class UiHelper {
     /** 后台线程的 UI 回调守卫：页面已销毁时不跑，避免 setText 到已销毁的页面，
      * 也不让后台线程多留 Activity 引用。 */
     public static void runOnUiSafe(Activity a, Runnable r) {
+        if (a == null || r == null) return;
         a.runOnUiThread(() -> {
             if (a.isFinishing() || a.isDestroyed()) return;
             try {
                 r.run();
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 // 1.0.70：UI 回调一抛就整 App 闪退（B4）；守护进程 JSON 形态异常只应局部显示异常。
                 android.util.Log.e("Ayu-go", "UI 回调异常", e);
                 try {
@@ -36,24 +37,27 @@ public class UiHelper {
     public static DaemonClient clientFromPrefs(Context ctx) throws Exception {
         SharedPreferences prefs = ctx.getSharedPreferences("ayu_native", Context.MODE_PRIVATE);
         String root = prefs.getString("effective_root", DaemonManager.FIXED_ROOT);
-        if (root.isEmpty()) root = DaemonManager.FIXED_ROOT;
+        if (root == null || root.isEmpty()) root = DaemonManager.FIXED_ROOT;
         String bin = DaemonManager.extractBinary(ctx);
         if (bin == null) throw new Exception("内嵌的 Ayu-go 取不出来，请重装 App");
         DaemonClient c = new DaemonClient(bin, root);
         try {
             c.ping();
         } catch (Exception e) {
-            throw new Exception("守护进程连不上（" + e.getMessage() + "），请回主页点重试拉起守护进程");
+            throw new Exception("守护进程连不上，" + e.getMessage() + "，请回主页点重试拉起守护进程");
         }
         return c;
     }
 
     /** 按名字生成标识：小写字母/数字/-/_，其余字符变 -（与面板的生成规则一致）。 */
     public static String slugify(String name) {
+        if (name == null) return "";
         String s = name.trim().toLowerCase(java.util.Locale.ROOT)
                 .replaceAll("[^a-z0-9_-]+", "-")
                 .replaceAll("^-+|-+$", "");
-        return s.isEmpty() ? "" : s;
+        // validId 上限 32：长名字生成的标识先截断，免得自动生成后又被校验拒绝。
+        if (s.length() > 32) s = s.substring(0, 32).replaceAll("-+$", "");
+        return s;
     }
 
     public static boolean validId(String id) {
@@ -97,6 +101,14 @@ public class UiHelper {
                                     catch (Exception ex) { cur.append(e); i += 2; }
                                 } else { cur.append(e); i += 2; }
                                 break;
+                            case 'U':
+                                if (i + 9 < n) {
+                                    try {
+                                        int cp = Integer.parseInt(args.substring(i + 2, i + 10), 16);
+                                        cur.append(Character.toChars(cp)); i += 10;
+                                    } catch (Exception ex) { cur.append(e); i += 2; }
+                                } else { cur.append(e); i += 2; }
+                                break;
                             case 'u':
                                 if (i + 5 < n) {
                                     try { cur.append((char) Integer.parseInt(args.substring(i + 2, i + 6), 16)); i += 6; }
@@ -133,32 +145,64 @@ public class UiHelper {
         return a;
     }
 
-    /** 弹窗打开时把背后内容模糊一层（Android 12+ 的 RenderEffect 真模糊），关掉就还原。
-     * 只在 dialog 已经 create 出来的对象上用，show 之前调。 */
-    public static void blurBehind(android.app.Activity a, android.app.AlertDialog dialog) {
-        blurBehind(a, dialog, null);
-    }
-
-    /** 带额外 dismiss 动作的 blurBehind：一个 Dialog 只能留一个 OnDismissListener，
-     * 需要自己的 dismiss 动作时走这里，别在 blurBehind 之后再 setOnDismissListener——
-     * 后调的会悄悄覆盖 blurBehind 的清模糊监听，关弹窗后整页一直糊着
-     * （1.0.144 真机反馈，1.0.145 在导出导入弹窗里手动合并且修过；这个重载把
-     * “清模糊 + 额外动作”收进同一个监听，以后不再靠人肉记得合并）。
-     * SDK < 31 时不模糊，但 onDismiss 照样跑。 */
-    public static void blurBehind(android.app.Activity a, android.app.AlertDialog dialog,
-                                  Runnable onDismiss) {
-        if (android.os.Build.VERSION.SDK_INT < 31) {
-            if (onDismiss != null) dialog.setOnDismissListener(d -> onDismiss.run());
+    /** 统一弹窗：实底（浅纯白/深 #1F1F22）、同圆角、无描边、无模糊、无阴影，
+     *  按钮蓝色文字。所有 AlertDialog 都走这里 show，不再各写各的底。 */
+    public static void showSolidDialog(android.app.AlertDialog dialog) {
+        if (dialog == null) return;
+        // 后台回调里弹的窗：页面已销毁/正在关时 show() 会抛 BadTokenException
+        // 把 App 带崩，这里统一拦掉（各调用方不用再各自判 finishing）。
+        android.content.Context ctx = dialog.getContext();
+        if (ctx instanceof Activity) {
+            Activity a = (Activity) ctx;
+            if (a.isFinishing() || a.isDestroyed()) return;
+        }
+        android.view.Window w = dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawableResource(R.drawable.bg_dialog_solid);
+            w.setElevation(0f);
+        }
+        try {
+            dialog.show();
+        } catch (android.view.WindowManager.BadTokenException e) {
             return;
         }
-        android.view.View decor = a.getWindow().getDecorView();
-        dialog.setOnShowListener(d -> decor.setRenderEffect(
-                android.graphics.RenderEffect.createBlurEffect(
-                        24f, 24f, android.graphics.Shader.TileMode.CLAMP)));
-        dialog.setOnDismissListener(d -> {
-            decor.setRenderEffect(null);
-            if (onDismiss != null) onDismiss.run();
-        });
+        int blue = dialog.getContext().getColor(R.color.brand_blue);
+        for (int which : new int[]{android.app.AlertDialog.BUTTON_NEGATIVE,
+                android.app.AlertDialog.BUTTON_NEUTRAL,
+                android.app.AlertDialog.BUTTON_POSITIVE}) {
+            android.widget.Button b = dialog.getButton(which);
+            if (b != null) {
+                b.setTextColor(blue);
+                b.setTextSize(15); // 弹窗按钮与全界面字号阶梯同档放大（原系统默认约 14）
+            }
+        }
+        // 弹窗标题/正文同样放大一档（原系统默认约 20/16），不然弹窗会比页面小一号；
+        // 自定义 view 的弹窗没有 message 控件，findViewById 取不到就跳过。
+        android.view.View title = dialog.findViewById(android.R.id.title);
+        if (title instanceof android.widget.TextView) {
+            ((android.widget.TextView) title).setTextSize(21);
+        }
+        android.view.View message = dialog.findViewById(android.R.id.message);
+        if (message instanceof android.widget.TextView) {
+            ((android.widget.TextView) message).setTextSize(17);
+        }
+    }
+
+    /** 弹窗里的输入框统一灰面无轮廓（与表单页 bg_input 同款）。 */
+    public static void styleDialogInput(android.widget.EditText et) {
+        if (et == null) return;
+        et.setBackgroundResource(R.drawable.bg_input);
+        int pad = dpPx(et.getContext(), 14);
+        et.setPadding(pad, dpPx(et.getContext(), 10), pad, dpPx(et.getContext(), 10));
+        et.setTextSize(16); // 与表单输入框同档，不吃系统默认字号
+        et.setTextColor(et.getContext().getColor(R.color.text_primary));
+        et.setHintTextColor(et.getContext().getColor(R.color.text_muted));
+    }
+
+    /** 下拉框的弹出菜单与弹窗同底：实底、无描边（系统默认 popup 底
+     *  在深色下是另一套灰，和统一实底弹窗对不上）。 */
+    public static void styleSpinner(android.widget.Spinner sp) {
+        if (sp != null) sp.setPopupBackgroundResource(R.drawable.bg_dialog_solid);
     }
 
     /** 当前是不是系统深色模式。 */
@@ -225,7 +269,8 @@ public class UiHelper {
         if (root == null) return;
         // J-P2-7：lastImeHeight 是静态的，进页先清零，免得上个页面的键盘高度串到这页来算错滚动。
         lastImeHeight = 0;
-        int[] orig = (int[]) root.getTag();
+        Object tag = root.getTag();
+        int[] orig = tag instanceof int[] ? (int[]) tag : null;
         if (orig == null) {
             orig = new int[]{root.getPaddingLeft(), root.getPaddingTop(),
                     root.getPaddingRight(), root.getPaddingBottom()};
@@ -270,15 +315,21 @@ public class UiHelper {
         // 键盘弹起时窗口本身变矮（adjustResize 路径）：ColorOS 上 ime() 可能报 0，
         // 光靠上面 insets 的 bottomGrew 触发不到，1.0.41 的编辑任务页就是这么被挡住的
         //（超时秒数那格）。布局变矮时也把焦点框滚进可见区，两条路互相兜底。
-        root.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            if (bottom < oldBottom) scrollFocusIntoView(v);
-        });
-        // 键盘已经开着时点别的输入框：底部占位不变，靠焦点变化来滚
-        root.getViewTreeObserver().addOnGlobalFocusChangeListener((oldF, newF) -> {
-            if (newF != null && isDescendantOf(newF, root)) {
-                scrollFocusIntoView(newF);
-            }
-        });
+        // 同一个 root 重复调 applyInsets 时监听只挂一次，免得叠加触发。
+        if (root.getTag(R.id.root_layout) == null) {
+            root.setTag(R.id.root_layout, Boolean.TRUE);
+            root.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                // 同一窗口挂了两个 root（如表单页 + 应用选择覆盖页）时，
+                // 藏着的那个别跟着滚，免得两条路重复触发。
+                if (bottom < oldBottom && v.isShown()) scrollFocusIntoView(v);
+            });
+            // 键盘已经开着时点别的输入框：底部占位不变，靠焦点变化来滚
+            root.getViewTreeObserver().addOnGlobalFocusChangeListener((oldF, newF) -> {
+                if (newF != null && root.isShown() && isDescendantOf(newF, root)) {
+                    scrollFocusIntoView(newF);
+                }
+            });
+        }
     }
 
     /** 最近一次收到的键盘高度（insets 的 ime().bottom），0 表示没收到/键盘没开。 */
@@ -301,7 +352,14 @@ public class UiHelper {
      * 延迟复核等动画落定再算一次滚一次）。延迟复核只跑一次，不递归。 */
     private static void scrollFocusIntoView(View v) {
         scrollFocusIntoViewCore(v);
-        v.postDelayed(() -> scrollFocusIntoViewCore(v), 350);
+        // 350ms 复核只留一份：insets 动画/焦点/布局三条路会连着触发，
+        // 每触发一次就排一份延迟复核会叠出一串重复滚动。同一 View 上
+        // 先撤掉上一份再排新的（Runnable 存在 tag 里认领）。
+        Object tag = v.getTag(R.id.scroll_recheck);
+        if (tag instanceof Runnable) v.removeCallbacks((Runnable) tag);
+        Runnable recheck = () -> scrollFocusIntoViewCore(v);
+        v.setTag(R.id.scroll_recheck, recheck);
+        v.postDelayed(recheck, 350);
     }
 
     private static void scrollFocusIntoViewCore(View v) {

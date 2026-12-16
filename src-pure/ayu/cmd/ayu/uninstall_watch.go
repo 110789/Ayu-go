@@ -76,7 +76,6 @@ func logcatUninstall(msg string) {
 // 只有这一个事件名会触发：父目录里别的 App 目录被删与我们无关。
 type uninstallWatcher struct {
 	fd     int
-	wd     int
 	notify chan<- struct{}
 	once   sync.Once
 }
@@ -86,12 +85,12 @@ func newUninstallWatcher(parentDir string, notify chan<- struct{}) (*uninstallWa
 	if err != nil {
 		return nil, err
 	}
-	wd, err := syscall.InotifyAddWatch(fd, parentDir, syscall.IN_DELETE|syscall.IN_MOVED_FROM)
+	_, err = syscall.InotifyAddWatch(fd, parentDir, syscall.IN_DELETE|syscall.IN_MOVED_FROM)
 	if err != nil {
 		_ = syscall.Close(fd)
 		return nil, err
 	}
-	w := &uninstallWatcher{fd: fd, wd: wd, notify: notify}
+	w := &uninstallWatcher{fd: fd, notify: notify}
 	go w.loop()
 	return w, nil
 }

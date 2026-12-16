@@ -22,7 +22,8 @@ import org.json.JSONObject;
  */
 public class DaemonClient {
 
-    /** A8-P1-3：restart 的专用超时（秒）。同步 restart 最坏 17 秒以上
+    /** A8-P1-3：restart/stop/svc.del 的专用超时下限（秒，三者都要等
+     *  服务停下来，调用方按 max(60, stopTimeoutSec + 15) 算）。同步 restart 最坏 17 秒以上
      *（stop 5 秒 + SIGKILL 等 2 秒 + waitReady 10 秒），15 秒默认超时
      * 几乎必报假的“重启失败”；StopTimeoutSec 拉大后更长，60 秒留足余量。 */
     public static final int RESTART_TIMEOUT_SEC = 60;
@@ -35,13 +36,40 @@ public class DaemonClient {
         this.root = root;
     }
 
+    /** 响应 msg：JSON null / 缺失按空串（optString 会读出字面 "null"）。 */
+    private static String msgOf(JSONObject resp) {
+        if (resp == null || resp.isNull("msg")) return "";
+        return resp.optString("msg", "");
+    }
+
+    private static String errorMsg(JSONObject resp) {
+        return errorMsg(resp, "操作失败");
+    }
+
+    private static String errorMsg(JSONObject resp, String fallback) {
+        String m = msgOf(resp);
+        return m.isEmpty() ? fallback : m;
+    }
+
+    private static JSONArray argsArray(String[] args) {
+        JSONArray a = new JSONArray();
+        if (args != null) for (String s : args) a.put(s == null ? "" : s);
+        return a;
+    }
+
+    private static JSONObject requireOk(JSONObject resp) throws Exception {
+        if (!resp.optBoolean("ok", false)) throw new Exception(errorMsg(resp));
+        return resp;
+    }
+
     public JSONObject call(JSONObject req, int timeoutSec) throws Exception {
         if (bin == null || bin.isEmpty()) throw new Exception("内嵌的 Ayu-go 二进制不可用");
         if (root == null || root.isEmpty()) throw new Exception("管理目录还没定");
         String cmd = DaemonManager.shellQuote(bin) + " --dir " + DaemonManager.shellQuote(root)
                 + " ipc";
+        if (req == null) throw new Exception("请求为空");
         String out = DaemonManager.runSuInput(cmd, req.toString(), timeoutSec);
-        if (out == null) throw new Exception("su 执行失败（root 权限被拒或 su 没响应）");
+        if (out == null) throw new Exception("su 执行失败，root 权限被拒或 su 没响应");
         // 1.0.70：别按行切、只认首个以 { 开头的行——桥若输出多行美化 JSON 或 su 在前
         // 打印了警告行，整段拼起来、取第一个 { 到最后一个 } 再解析（B11）。
         // A7-P2-14：不再用 lastIndexOf('}')——su 在 JSON 之后再打一行含 } 的
@@ -54,10 +82,10 @@ public class DaemonClient {
                 return new JSONObject(out.substring(start, end + 1));
             } catch (Exception e) {
                 // J-P2-6：切出来的不是合法 JSON 时也走友好分支，别抛原始 JSONException。
-                throw new Exception("桥没有返回 JSON（输出：" + truncate(out.trim()) + "）");
+                throw new Exception("桥没有返回 JSON，输出：" + truncate(out.trim()));
             }
         }
-        throw new Exception("桥没有返回 JSON（输出：" + truncate(out.trim()) + "）");
+        throw new Exception("桥没有返回 JSON，输出：" + truncate(out.trim()));
     }
 
     /** 返回从 start（须为 '{'）开始的 JSON 对象的匹配闭括号下标；找不到返回 -1。 */
@@ -94,11 +122,11 @@ public class DaemonClient {
         return s.length() > 200 ? s.substring(0, 200) + "…" : s;
     }
 
-    private JSONObject request(String cmd, JSONArray args, JSONObject data) throws Exception {
+    private JSONObject request(String cmd, JSONArray args, Object data) throws Exception {
         return request(cmd, args, data, 15);
     }
 
-    private JSONObject request(String cmd, JSONArray args, JSONObject data, int timeoutSec) throws Exception {
+    private JSONObject request(String cmd, JSONArray args, Object data, int timeoutSec) throws Exception {
         JSONObject req = new JSONObject();
         req.put("cmd", cmd);
         if (args != null) req.put("args", args);
@@ -109,68 +137,30 @@ public class DaemonClient {
     /** 返回完整响应（含 data）；ok=false 时抛异常（msg 即原因）。
      *  配置导出这类要读 data 的命令用它，cmd/cmdData 只回 msg。 */
     public JSONObject cmdFull(String cmd, JSONObject data, String... args) throws Exception {
-        JSONArray a = new JSONArray();
-        for (String s : args) a.put(s);
-        JSONObject resp = request(cmd, a, data);
-        if (!resp.optBoolean("ok", false)) {
-            throw new Exception(resp.optString("msg", "操作失败"));
-        }
-        return resp;
+        return requireOk(request(cmd, argsArray(args), data));
     }
 
     /** 返回 msg；ok=false 时抛异常（msg 即原因）。 */
     public String cmd(String cmd, String... args) throws Exception {
-        JSONArray a = new JSONArray();
-        for (String s : args) a.put(s);
-        JSONObject resp = request(cmd, a, (JSONObject) null);
-        if (!resp.optBoolean("ok", false)) {
-            throw new Exception(resp.optString("msg", "操作失败"));
-        }
-        return resp.optString("msg", "");
+        return msgOf(requireOk(request(cmd, argsArray(args), null)));
     }
 
     public String cmdData(String cmd, JSONObject data, String... args) throws Exception {
-        JSONArray a = new JSONArray();
-        for (String s : args) a.put(s);
-        JSONObject resp = request(cmd, a, data);
-        if (!resp.optBoolean("ok", false)) {
-            throw new Exception(resp.optString("msg", "操作失败"));
-        }
-        return resp.optString("msg", "");
+        return msgOf(requireOk(request(cmd, argsArray(args), data)));
     }
 
     /** data 是 JSON 数组的命令（svc.reorder 用：data 直接是 id 字符串数组，
      *  不是 {"ids": [...]} 对象，见 Go 侧 cmdReorderServices 的解析）。 */
     public String cmdDataArray(String cmd, JSONArray data, String... args) throws Exception {
-        JSONArray a = new JSONArray();
-        for (String s : args) a.put(s);
-        JSONObject resp = request(cmd, a, data);
-        if (!resp.optBoolean("ok", false)) {
-            throw new Exception(resp.optString("msg", "操作失败"));
-        }
-        return resp.optString("msg", "");
+        return msgOf(requireOk(request(cmd, argsArray(args), data)));
     }
 
-    private JSONObject request(String cmd, JSONArray args, JSONArray data) throws Exception {
-        JSONObject req = new JSONObject();
-        req.put("cmd", cmd);
-        if (args != null) req.put("args", args);
-        if (data != null) req.put("data", data);
-        return call(req, 15);
-    }
-
-    /** A8-P1-3：带超时的通用命令。restart 同步最坏要 17 秒以上
+    /** A8-P1-3：带超时的通用命令。restart/stop/svc.del 同步最坏要 17 秒以上
      *（stop 5 秒 + SIGKILL 等 2 秒 + waitReady 10 秒；StopTimeoutSec
      * 拉大后更长），15 秒默认超时几乎必报“重启失败”。restart 走
      * 60 秒；其他命令仍走默认 15 秒，别全局抬高。 */
     public String cmdTimeout(String cmd, int timeoutSec, String... args) throws Exception {
-        JSONArray a = new JSONArray();
-        for (String s : args) a.put(s);
-        JSONObject resp = request(cmd, a, null, timeoutSec);
-        if (!resp.optBoolean("ok", false)) {
-            throw new Exception(resp.optString("msg", "操作失败"));
-        }
-        return resp.optString("msg", "");
+        return msgOf(requireOk(request(cmd, argsArray(args), null, timeoutSec)));
     }
 
     public String ping() throws Exception {
@@ -179,11 +169,7 @@ public class DaemonClient {
 
     /** J-P2-17：带超时的 ping，供 ensureDaemon 的轮询用（别让一轮 ping 拖过剩余时间）。 */
     public String pingTimeout(int timeoutSec) throws Exception {
-        JSONObject resp = request("ping", new JSONArray(), null, timeoutSec);
-        if (!resp.optBoolean("ok", false)) {
-            throw new Exception(resp.optString("msg", "操作失败"));
-        }
-        return resp.optString("msg", "");
+        return msgOf(requireOk(request("ping", new JSONArray(), null, timeoutSec)));
     }
 
     public String version() throws Exception {
@@ -192,18 +178,15 @@ public class DaemonClient {
 
     /** J-P2-17：带超时的 version，与 pingTimeout 同款用法。 */
     public String versionTimeout(int timeoutSec) throws Exception {
-        JSONObject resp = request("daemon.version", new JSONArray(), null, timeoutSec);
-        if (!resp.optBoolean("ok", false)) {
-            throw new Exception(resp.optString("msg", "操作失败"));
-        }
-        return resp.optString("msg", "");
+        return msgOf(requireOk(request("daemon.version", new JSONArray(), null, timeoutSec)));
     }
 
     /** status 命令，返回 Report 整体 JSON。 */
     public JSONObject report() throws Exception {
-        JSONObject resp = request("status", null, (JSONObject) null);
+        JSONObject resp = request("status", null, null);
         if (!resp.optBoolean("ok", false)) {
-            throw new Exception(resp.optString("msg", "读取状态失败"));
+            // msg 为 JSON null 时 optString 会读出字面 "null"，统一走 errorMsg。
+            throw new Exception(errorMsg(resp, "读取状态失败"));
         }
         JSONObject data = resp.optJSONObject("data");
         if (data == null) throw new Exception("状态缺少 data");

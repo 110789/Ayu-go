@@ -17,6 +17,9 @@ func TestCategorizedFlatUpgradePreservesFilesAndState(t *testing.T) {
 	cfg := defaultConfig(p)
 	cfg.StorageDir = root
 	cfg.Services = []Service{s}
+	// 1.0.191：loadState 按配置过滤 tstate，已删任务状态不再保留；
+	// job 任务要在配置里，它的运行状态才应被保留。
+	cfg.Tasks = []Task{{ID: "job", Name: "Job", Trigger: "daily@08:30", Cmd: "true", Enabled: true}}
 	if err := store.WriteJSON(filepath.Join(root, "ayu.json"), cfg); err != nil {
 		t.Fatal(err)
 	}

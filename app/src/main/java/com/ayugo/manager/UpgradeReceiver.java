@@ -27,7 +27,7 @@ public class UpgradeReceiver extends BroadcastReceiver {
         new Thread(() -> {
             try {
                 MainActivity.syncBootBinary(appCtx);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 Log.w(TAG, "开机二进制同步失败：" + e.getMessage());
             } finally {
                 result.finish();

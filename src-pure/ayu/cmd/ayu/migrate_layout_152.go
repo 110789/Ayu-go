@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -233,13 +234,33 @@ func sameFileContents(a, b string) (bool, error) {
 	if fa.Size() != fb.Size() {
 		return false, nil
 	}
-	ra, err := os.ReadFile(a)
+	// 分块流式比较：大小相同的两个大日志不该全量读进内存。
+	fa2, err := os.Open(a)
 	if err != nil {
 		return false, err
 	}
-	rb, err := os.ReadFile(b)
+	defer fa2.Close()
+	fb2, err := os.Open(b)
 	if err != nil {
 		return false, err
 	}
-	return bytes.Equal(ra, rb), nil
+	defer fb2.Close()
+	ba := make([]byte, 64*1024)
+	bb := make([]byte, 64*1024)
+	for {
+		na, ea := io.ReadFull(fa2, ba)
+		nb, eb := io.ReadFull(fb2, bb)
+		if na != nb || !bytes.Equal(ba[:na], bb[:nb]) {
+			return false, nil
+		}
+		if ea == io.EOF || ea == io.ErrUnexpectedEOF {
+			return eb == io.EOF || eb == io.ErrUnexpectedEOF, nil
+		}
+		if ea != nil {
+			return false, ea
+		}
+		if eb != nil && eb != io.ErrUnexpectedEOF {
+			return false, eb
+		}
+	}
 }

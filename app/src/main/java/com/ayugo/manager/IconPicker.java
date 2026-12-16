@@ -22,6 +22,7 @@ public final class IconPicker {
     /** 弹出选择对话框。currentIcon 是当前选中的图标名（""=自动）；letterName 是
      *  服务/任务名，用于 "letter" 首字母块的字和底色；点选后先调 onPick 再关对话框。 */
     public static void show(Activity activity, String currentIcon, String letterName, OnPick cb) {
+        if (activity == null || cb == null || activity.isFinishing() || activity.isDestroyed()) return;
         final String cur = currentIcon == null ? "" : currentIcon;
         final String name = letterName == null ? "" : letterName;
         // 对话框造出来之后才有关闭方法，格子点击要调它，先用数组占位。
@@ -32,16 +33,18 @@ public final class IconPicker {
         int pad = dp(activity, 16);
         root.setPadding(pad, dp(activity, 8), pad, pad);
 
+        // 一次遍历按组分桶（原来每组都扫一遍 NAMES，16 组 × 99 个图标）。
+        java.util.Map<String, java.util.List<String>> byCat = new java.util.HashMap<>();
+        for (String n : SvcIcon.NAMES) {
+            byCat.computeIfAbsent(SvcIcon.category(n), k -> new java.util.ArrayList<>()).add(n);
+        }
         for (String cat : SvcIcon.CATEGORIES) {
-            java.util.List<String> icons = new java.util.ArrayList<>();
-            for (String n : SvcIcon.NAMES) {
-                if (cat.equals(SvcIcon.category(n))) icons.add(n);
-            }
-            if (icons.isEmpty()) continue;
+            java.util.List<String> icons = byCat.get(cat);
+            if (icons == null || icons.isEmpty()) continue;
 
             TextView header = new TextView(activity);
             header.setText(cat);
-            header.setTextSize(13);
+            header.setTextSize(14);
             header.setTypeface(null, android.graphics.Typeface.BOLD);
             header.setTextColor(activity.getColor(R.color.text_secondary));
             LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(
@@ -71,12 +74,10 @@ public final class IconPicker {
                 .setNegativeButton("取消", null)
                 .create();
         dlgRef[0] = dlg;
-        UiHelper.blurBehind(activity, dlg);
-        if (dlg.getWindow() != null) dlg.getWindow().setBackgroundDrawableResource(R.drawable.bg_glass_dialog);
-        dlg.show();
+        UiHelper.showSolidDialog(dlg);
     }
 
-    /** 一个 52dp 的格子：48dp 图标块居中，外面一圈选中描边（选中 2dp 蓝、未选 1dp 灰）。 */
+    /** 一个 52dp 的格子：48dp 图标块居中，选中时一圈 2dp 蓝描边，未选 1dp 淡描边。 */
     private static android.view.View cell(Activity activity, String icon, String name,
                                           boolean selected, Runnable onTap) {
         FrameLayout cell = new FrameLayout(activity);
@@ -99,7 +100,7 @@ public final class IconPicker {
         if ("".equals(icon) || "none".equals(icon)) {
             TextView tv = new TextView(activity);
             tv.setText("".equals(icon) ? "自动" : "无");
-            tv.setTextSize(13);
+            tv.setTextSize(14);
             tv.setTypeface(null, android.graphics.Typeface.BOLD);
             tv.setTextColor(activity.getColor(R.color.text_secondary));
             tv.setGravity(android.view.Gravity.CENTER);

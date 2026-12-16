@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+<ScrollView
     android:id="@+id/root_layout"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -24,18 +28,32 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="添加服务"
-                android:textSize="20sp"
+                android:textSize="21sp"
                 android:textStyle="bold"
                 android:textColor="@color/text_primary" />
-
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
-                android:text="名称"
-                android:textSize="13sp"
+                android:text="服务类型"
+                android:textSize="14sp"
                 android:textColor="@color/text_secondary" />
-
+            <Spinner
+                android:id="@+id/sp_kind"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:popupBackground="@drawable/bg_dialog_solid"
+                android:popupElevation="0dp"
+                android:paddingStart="8dp" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="名称"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
             <EditText
                 android:id="@+id/et_name"
                 android:layout_width="match_parent"
@@ -44,18 +62,15 @@
                 android:background="@drawable/bg_input"
                 android:paddingStart="12dp"
                 android:paddingEnd="12dp"
-                android:textSize="15sp"
+                android:textSize="16sp"
                 android:textColor="@color/text_primary" />
-
-            <!-- 图标选择器（1.0.130 起网格对话框）：预览块 + 点一行打开 IconPicker -->
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:text="图标（点一行换上，自动按名字推断）"
-                android:textSize="13sp"
+                android:text="图标"
+                android:textSize="14sp"
                 android:textColor="@color/text_secondary" />
-
             <LinearLayout
                 android:id="@+id/icon_pick_row"
                 android:layout_width="match_parent"
@@ -81,24 +96,22 @@
                     android:layout_weight="1"
                     android:text="自动"
                     android:textColor="@color/text_primary"
-                    android:textSize="15sp" />
+                    android:textSize="16sp" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="更换 ›"
                     android:textColor="@color/brand_blue"
-                    android:textSize="14sp" />
+                    android:textSize="15sp" />
             </LinearLayout>
-
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:text="标识（可空，留空按名称自动生成）"
-                android:textSize="13sp"
+                android:text="标识，可空"
+                android:textSize="14sp"
                 android:textColor="@color/text_secondary" />
-
             <EditText
                 android:id="@+id/et_id"
                 android:layout_width="match_parent"
@@ -107,18 +120,32 @@
                 android:background="@drawable/bg_input"
                 android:paddingStart="12dp"
                 android:paddingEnd="12dp"
-                android:textSize="15sp"
+                android:textSize="16sp"
                 android:textColor="@color/text_primary"
                 android:inputType="textUri" />
-
+        </LinearLayout>
+        <LinearLayout
+            android:id="@+id/group_program"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="20dp">
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="程序设置"
+                android:textSize="17sp"
+                android:textStyle="bold"
+                android:textColor="@color/text_primary" />
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:text="程序路径（绝对路径）"
-                android:textSize="13sp"
+                android:text="程序路径"
+                android:textSize="14sp"
                 android:textColor="@color/text_secondary" />
-
             <EditText
                 android:id="@+id/et_exe"
                 android:layout_width="match_parent"
@@ -127,18 +154,16 @@
                 android:background="@drawable/bg_input"
                 android:paddingStart="12dp"
                 android:paddingEnd="12dp"
-                android:textSize="15sp"
+                android:textSize="16sp"
                 android:textColor="@color/text_primary"
                 android:inputType="textUri" />
-
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:text="启动参数（可空）"
-                android:textSize="13sp"
+                android:text="启动参数，可空"
+                android:textSize="14sp"
                 android:textColor="@color/text_secondary" />
-
             <EditText
                 android:id="@+id/et_args"
                 android:layout_width="match_parent"
@@ -147,57 +172,15 @@
                 android:background="@drawable/bg_input"
                 android:paddingStart="12dp"
                 android:paddingEnd="12dp"
-                android:textSize="15sp"
+                android:textSize="16sp"
                 android:textColor="@color/text_primary" />
-
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:text="启动命令（可空，填了就用它启动）"
-                android:textSize="13sp"
+                android:text="匹配特征，可空"
+                android:textSize="14sp"
                 android:textColor="@color/text_secondary" />
-
-            <EditText
-                android:id="@+id/et_start_cmd"
-                android:layout_width="match_parent"
-                android:layout_height="50dp"
-                android:layout_marginTop="5dp"
-                android:background="@drawable/bg_input"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
-                android:textSize="15sp"
-                android:textColor="@color/text_primary" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="停止命令（可空，停止时先跑这条命令）"
-                android:textSize="13sp"
-                android:textColor="@color/text_secondary" />
-
-            <EditText
-                android:id="@+id/et_stop_cmd"
-                android:layout_width="match_parent"
-                android:layout_height="50dp"
-                android:layout_marginTop="5dp"
-                android:background="@drawable/bg_input"
-                android:paddingStart="12dp"
-                android:paddingEnd="12dp"
-                android:textSize="15sp"
-                android:textColor="@color/text_primary" />
-
-            <!-- 匹配特征（H4，1.0.129 起）：可空，用于认活进程（StartCmd/app 服务
-                 脱离后靠它找进程）；编辑时回填，保存时按栏位值发 -->
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:text="匹配特征（可空）"
-                android:textSize="13sp"
-                android:textColor="@color/text_secondary" />
-
             <EditText
                 android:id="@+id/et_match"
                 android:layout_width="match_parent"
@@ -206,18 +189,15 @@
                 android:background="@drawable/bg_input"
                 android:paddingStart="12dp"
                 android:paddingEnd="12dp"
-                android:textSize="15sp"
+                android:textSize="16sp"
                 android:textColor="@color/text_primary" />
-
-            <!-- 面板地址（1.0.84 起）：填了才在卡片上显示“面板”按钮 -->
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:text="面板地址（可空；只填端口会自动拼成 http://127.0.0.1:端口）"
-                android:textSize="13sp"
+                android:text="面板地址，可空"
+                android:textSize="14sp"
                 android:textColor="@color/text_secondary" />
-
             <EditText
                 android:id="@+id/et_panel_url"
                 android:layout_width="match_parent"
@@ -226,18 +206,16 @@
                 android:background="@drawable/bg_input"
                 android:paddingStart="12dp"
                 android:paddingEnd="12dp"
-                android:textSize="15sp"
+                android:textSize="16sp"
                 android:textColor="@color/text_primary"
                 android:inputType="textUri" />
-
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:text="工作目录（可空，默认程序所在目录）"
-                android:textSize="13sp"
+                android:text="工作目录，可空"
+                android:textSize="14sp"
                 android:textColor="@color/text_secondary" />
-
             <EditText
                 android:id="@+id/et_dir"
                 android:layout_width="match_parent"
@@ -246,22 +224,16 @@
                 android:background="@drawable/bg_input"
                 android:paddingStart="12dp"
                 android:paddingEnd="12dp"
-                android:textSize="15sp"
+                android:textSize="16sp"
                 android:textColor="@color/text_primary"
                 android:inputType="textUri" />
-
-            <!-- 日志目录或文件（1.0.118 起是目录，1.0.119 起也能填文件）：
-                 填目录 → 日志写到 <目录>/<标识>.log；填以 .log 结尾的完整路径 →
-                 就读/写那个文件本身（比如 start.sh 自己写的 run.log）；
-                 不填默认跟配置走 -->
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:text="日志目录或文件（可空，默认跟配置走）"
-                android:textSize="13sp"
+                android:text="日志目录，可空"
+                android:textSize="14sp"
                 android:textColor="@color/text_secondary" />
-
             <EditText
                 android:id="@+id/et_log_dir"
                 android:layout_width="match_parent"
@@ -270,45 +242,568 @@
                 android:background="@drawable/bg_input"
                 android:paddingStart="12dp"
                 android:paddingEnd="12dp"
-                android:textSize="15sp"
+                android:textSize="16sp"
                 android:textColor="@color/text_primary"
                 android:inputType="textUri" />
-
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:text="类型"
-                android:textSize="13sp"
+                android:text="启动命令，可空，填了就用它启动"
+                android:textSize="14sp"
                 android:textColor="@color/text_secondary" />
-
-            <Spinner
-                android:id="@+id/sp_kind"
+            <EditText
+                android:id="@+id/et_start_cmd"
                 android:layout_width="match_parent"
                 android:layout_height="50dp"
                 android:layout_marginTop="5dp"
                 android:background="@drawable/bg_input"
-                android:paddingStart="8dp" />
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="停止命令，可空"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_stop_cmd"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary" />
+        </LinearLayout>
+        <LinearLayout
+            android:id="@+id/group_script"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="20dp">
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="脚本设置"
+                android:textSize="17sp"
+                android:textStyle="bold"
+                android:textColor="@color/text_primary" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="脚本路径"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_script_path"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary"
+                android:inputType="textUri" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="脚本参数，可空"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_script_args"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="工作目录，可空"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_script_dir"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary"
+                android:inputType="textUri" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="日志目录，可空"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_script_log_dir"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary"
+                android:inputType="textUri" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="启动命令，可空，填了就用它启动"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_script_start_cmd"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="停止命令，可空"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_script_stop_cmd"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary" />
+        </LinearLayout>
+        <LinearLayout
+            android:id="@+id/group_app"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="20dp">
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="应用设置"
+                android:textSize="17sp"
+                android:textStyle="bold"
+                android:textColor="@color/text_primary" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="选择应用"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <LinearLayout
+                android:id="@+id/app_pick_row"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp">
 
+                <TextView
+                    android:id="@+id/tv_app_label"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="还没选择应用"
+                    android:textColor="@color/text_primary"
+                    android:textSize="16sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="选择 ›"
+                    android:textColor="@color/brand_blue"
+                    android:textSize="15sp" />
+            </LinearLayout>
+            <CheckBox
+                android:id="@+id/cb_app_background"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:checked="true"
+                android:text="后台启动"
+                android:textSize="15sp"
+                android:textColor="@color/text_primary" />
+            <LinearLayout
+                android:id="@+id/group_app_bg_mode"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="后台模式"
+                    android:textSize="14sp"
+                    android:textColor="@color/text_secondary" />
+                <Spinner
+                    android:id="@+id/sp_app_bg_mode"
+                    android:layout_width="match_parent"
+                    android:layout_height="50dp"
+                    android:layout_marginTop="5dp"
+                    android:background="@drawable/bg_input"
+                android:popupBackground="@drawable/bg_dialog_solid"
+                android:popupElevation="0dp"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp" />
+                <LinearLayout
+                    android:id="@+id/group_app_service_class"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="服务类名，可空自动探测"
+                        android:textSize="14sp"
+                        android:textColor="@color/text_secondary" />
+                    <EditText
+                        android:id="@+id/et_app_service_class"
+                        android:layout_width="match_parent"
+                        android:layout_height="50dp"
+                        android:layout_marginTop="5dp"
+                        android:background="@drawable/bg_input"
+                        android:paddingStart="12dp"
+                        android:paddingEnd="12dp"
+                        android:hint=".PlayerService"
+                        android:textSize="16sp"
+                        android:textColor="@color/text_primary" />
+                </LinearLayout>
+            </LinearLayout>
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="启动命令，可手改"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_app_start_cmd"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="停止命令，可手改"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_app_stop_cmd"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="日志目录，可空"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_app_log_dir"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary"
+                android:inputType="textUri" />
+        </LinearLayout>
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="20dp">
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="健康探活"
+                android:textSize="17sp"
+                android:textStyle="bold"
+                android:textColor="@color/text_primary" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="探活方式"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <Spinner
+                android:id="@+id/sp_health_kind"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:popupBackground="@drawable/bg_dialog_solid"
+                android:popupElevation="0dp"
+                android:paddingStart="8dp" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="探活目标"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_health_target"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary"
+                android:inputType="textUri" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="探活间隔，单位秒"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_health_interval"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary"
+                android:hint="60"
+                android:inputType="number" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="连续失败几次后重启"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_health_fail_limit"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary"
+                android:hint="3"
+                android:inputType="number" />
+        </LinearLayout>
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="20dp">
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="依赖与启动时机"
+                android:textSize="17sp"
+                android:textStyle="bold"
+                android:textColor="@color/text_primary" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="依赖服务"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <Spinner
+                android:id="@+id/sp_depends"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:popupBackground="@drawable/bg_dialog_solid"
+                android:popupElevation="0dp"
+                android:paddingStart="8dp" />
+            <CheckBox
+                android:id="@+id/cb_after_unlock"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="解锁后启动"
+                android:textSize="15sp"
+                android:textColor="@color/text_primary" />
+        </LinearLayout>
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="20dp">
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="启动条件"
+                android:textSize="17sp"
+                android:textStyle="bold"
+                android:textColor="@color/text_primary" />
+            <CheckBox
+                android:id="@+id/cb_cond_charging"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="充电时运行"
+                android:textSize="15sp"
+                android:textColor="@color/text_primary" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="指定 WiFi 运行，可空"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_cond_wifi"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="定时运行开始，HH:MM，可空"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_cond_time_start"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary"
+                android:hint="08:00"
+                android:inputType="textUri" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="定时运行结束，HH:MM"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+            <EditText
+                android:id="@+id/et_cond_time_end"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginTop="5dp"
+                android:background="@drawable/bg_input"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:textSize="16sp"
+                android:textColor="@color/text_primary"
+                android:hint="23:00"
+                android:inputType="textUri" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="手动停止后本轮不自动拉起"
+                android:textSize="14sp"
+                android:textColor="@color/text_secondary" />
+        </LinearLayout>
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="20dp">
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="开关"
+                android:textSize="17sp"
+                android:textStyle="bold"
+                android:textColor="@color/text_primary" />
             <CheckBox
                 android:id="@+id/cb_auto"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="12dp"
                 android:text="开机自启"
-                android:textSize="14sp"
+                android:textSize="15sp"
                 android:textColor="@color/text_primary" />
-
             <CheckBox
                 android:id="@+id/cb_restart"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
                 android:checked="true"
-                android:text="崩溃守护（自动重启）"
-                android:textSize="14sp"
+                android:text="崩溃守护"
+                android:textSize="15sp"
                 android:textColor="@color/text_primary" />
-
             <CheckBox
                 android:id="@+id/cb_log"
                 android:layout_width="wrap_content"
@@ -316,9 +811,8 @@
                 android:layout_marginTop="6dp"
                 android:checked="true"
                 android:text="保存运行日志"
-                android:textSize="14sp"
+                android:textSize="15sp"
                 android:textColor="@color/text_primary" />
-
             <Button
                 android:stateListAnimator="@null"
                 android:elevation="0dp"
@@ -328,7 +822,7 @@
                 android:layout_marginTop="20dp"
                 android:background="@drawable/bg_button_primary"
                 android:text="保存服务"
-                android:textSize="16sp"
+                android:textSize="17sp"
                 android:textStyle="bold"
                 android:textColor="@color/text_primary" />
 
@@ -341,8 +835,67 @@
                 android:layout_marginTop="10dp"
                 android:background="@drawable/bg_button_secondary"
                 android:text="返回"
-                android:textSize="14sp"
+                android:textSize="15sp"
                 android:textColor="@color/text_primary" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>
+
+    <!-- 应用选择全屏覆盖页（1.0.184）：不用对话框，整页切换。
+         对话框方案在 ColorOS 真机上点开即自动返回，改整页后
+         选择流程不经过任何 Dialog 窗口。 -->
+    <LinearLayout
+        android:id="@+id/app_picker_page"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/panel_bg"
+        android:orientation="vertical"
+        android:padding="20dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="选择应用"
+            android:textSize="21sp"
+            android:textStyle="bold"
+            android:textColor="@color/text_primary" />
+        <EditText
+            android:id="@+id/et_app_search"
+            android:layout_width="match_parent"
+            android:layout_height="50dp"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_input"
+            android:hint="搜索应用名称或包名"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:textSize="16sp"
+            android:textColor="@color/text_primary" />
+        <TextView
+            android:id="@+id/tv_app_picker_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="正在读取已装应用…"
+            android:textSize="15sp"
+            android:textColor="@color/text_secondary" />
+        <ListView
+            android:id="@+id/lv_app_picker"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="8dp"
+            android:layout_weight="1"
+            android:divider="@null" />
+        <Button
+            android:stateListAnimator="@null"
+            android:elevation="0dp"
+            android:id="@+id/btn_app_picker_back"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_button_secondary"
+            android:text="返回"
+            android:textSize="15sp"
+            android:textColor="@color/text_primary" />
+    </LinearLayout>
+</FrameLayout>

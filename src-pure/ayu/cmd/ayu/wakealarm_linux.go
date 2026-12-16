@@ -46,7 +46,6 @@ type itimerspec struct {
 type wakeAlarm struct {
 	mu                  sync.Mutex
 	fd                  int
-	clock               int
 	notify              func()
 	done                chan struct{}
 	closed              bool
@@ -125,7 +124,7 @@ func newWakeAlarm(notify func()) (*wakeAlarm, error) {
 			lastErr = err
 			continue
 		}
-		w, err := startWakeAlarm(fd, clock, notify)
+		w, err := startWakeAlarm(fd, notify)
 		if err != nil {
 			lastErr = err
 			_ = syscall.Close(fd)
@@ -139,7 +138,7 @@ func newWakeAlarm(notify func()) (*wakeAlarm, error) {
 // startWakeAlarm starts the waiter goroutine for an already-created
 // timerfd. It is separate from newWakeAlarm so tests can drive it with a
 // plain CLOCK_MONOTONIC timerfd, which needs no CAP_WAKE_ALARM.
-func startWakeAlarm(fd, clock int, notify func()) (*wakeAlarm, error) {
+func startWakeAlarm(fd int, notify func()) (*wakeAlarm, error) {
 	ep, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
 	if err != nil {
 		return nil, err
@@ -149,7 +148,7 @@ func startWakeAlarm(fd, clock int, notify func()) (*wakeAlarm, error) {
 		_ = syscall.Close(ep)
 		return nil, err
 	}
-	w := &wakeAlarm{fd: fd, clock: clock, notify: notify, done: make(chan struct{}), epfd: ep, stopRead: pipe[0], stopWrite: pipe[1], watchFd: -1}
+	w := &wakeAlarm{fd: fd, notify: notify, done: make(chan struct{}), epfd: ep, stopRead: pipe[0], stopWrite: pipe[1], watchFd: -1}
 	// The clock watcher needs no privilege (plain CLOCK_REALTIME), so it
 	// is available wherever the alarm itself is. Best-effort: without it
 	// the alarm still works, just without clock-jump correction.
@@ -167,6 +166,9 @@ func startWakeAlarm(fd, clock int, notify func()) (*wakeAlarm, error) {
 			_ = syscall.Close(pipe[0])
 			_ = syscall.Close(pipe[1])
 			_ = syscall.Close(ep)
+			if w.watchFd >= 0 {
+				_ = syscall.Close(w.watchFd)
+			}
 			return nil, err
 		}
 	}
@@ -247,17 +249,6 @@ func (w *wakeAlarm) arm(d time.Duration) error {
 		spec.Value = syscall.NsecToTimespec(d.Nanoseconds())
 	}
 	return timerfdSettimeFlags(w.fd, 0, &spec)
-}
-
-func (w *wakeAlarm) describe() string {
-	msg := "唤醒闹钟已启用（CLOCK_REALTIME_ALARM）：息屏/Doze 下任务到点会唤醒设备执行"
-	if w.clock == clockBoottimeAlarm {
-		msg = "唤醒闹钟已启用（CLOCK_BOOTTIME_ALARM）：息屏/Doze 下任务到点会唤醒设备执行"
-	}
-	if w.watchFd >= 0 {
-		msg += "；系统时间变更时自动重算"
-	}
-	return msg
 }
 
 func (w *wakeAlarm) close() {

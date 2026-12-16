@@ -1,7 +1,6 @@
 package com.ayugo.manager;
 
 import android.content.Context;
-import android.content.res.Configuration;
 
 /** 服务图标（1.0.74 起，方案 A；1.0.130 起方向 A）：每个服务前面一个 44dp 圆角图标，右下角带状态小点。
  * 图标名存在服务配置里（Go 的 Service.Icon），""=自动按名字推断，"none"=不显示图标只留圆点，
@@ -108,6 +107,14 @@ public final class SvcIcon {
         }
     }
 
+    /** 是不是当前版本认识的图标名（含 ""/"letter"/"none"）：
+     *  表单保存时存量未知图标回退“自动”用，服务/任务两处共用。 */
+    public static boolean isKnown(String icon) {
+        if (icon == null) return false;
+        for (String n : NAMES) if (n.equals(icon)) return true;
+        return false;
+    }
+
     /** 是不是 5 个官方 logo 之一：官方 logo 不染色、不上实色底，原样显示品牌色。 */
     public static boolean isOfficial(String icon) {
         return "singbox".equals(icon) || "mihomo".equals(icon) || "adguard".equals(icon)
@@ -116,6 +123,7 @@ public final class SvcIcon {
 
     // 六组主色：图标名 → 颜色组。
     private static String group(String icon) {
+        if (icon == null) return "gray";
         switch (icon) {
             case "singbox": case "tunnel": case "proxy": case "shieldglobe": case "vpn":
             case "globearrow": case "satellite": case "plane": case "chart": case "doc":
@@ -140,6 +148,7 @@ public final class SvcIcon {
 
     /** 存的值是 ""（自动）时按名字推断；已存的值原样用。 */
     public static String resolve(Models.Svc s) {
+        if (s == null) return "letter";
         if (s.icon != null && !s.icon.isEmpty()) return s.icon;
         String n = ((s.name == null ? "" : s.name) + " " + (s.id == null ? "" : s.id))
                 .toLowerCase(java.util.Locale.US);
@@ -155,12 +164,14 @@ public final class SvcIcon {
 
     /** 任务图标（1.0.130 起）：""=自动（首字母），其余与服务同语义。 */
     public static String resolveTask(Models.Task t) {
+        if (t == null) return "letter";
         if (t.icon != null && !t.icon.isEmpty()) return t.icon;
         return "letter";
     }
 
     /** 内置图标名 → vector drawable（"letter"/"none"/"" 没有 drawable）。 */
     public static int drawable(String icon) {
+        if (icon == null) return 0;
         switch (icon) {
             case "singbox": return R.drawable.ic_svc_singbox;
             case "mihomo": return R.drawable.ic_svc_mihomo;
@@ -301,34 +312,15 @@ public final class SvcIcon {
         return firstUpper(n);
     }
 
-    /** 首字母：服务名第一个字符，大写。 */
-    public static String letter(Models.Svc s) {
-        String n = s.name == null ? "" : s.name.trim();
-        if (n.isEmpty()) n = s.id == null ? "" : s.id.trim();
-        return letterFor(n);
-    }
+    private static final int[] LETTER_TINTS = {
+            R.color.svc_tint_blue, R.color.svc_tint_green, R.color.svc_tint_purple,
+            R.color.svc_tint_orange, R.color.svc_tint_teal, R.color.svc_tint_gray};
 
-    /** 首字母的底色：按名字哈希在六组主色里轮着取，同一个服务每次都是一种颜色。 */
-    public static int letterColor(Context ctx, Models.Svc s) {
-        return letterColor(ctx, s.name == null ? "" : s.name);
-    }
-
-    /** 同上，按名字字符串算（任务、选择器预览共用）。 */
+    /** 首字母的底色：按名字哈希在六组主色里轮着取，同一个名字每次都是一种颜色。 */
     public static int letterColor(Context ctx, String name) {
         String n = name == null ? "" : name;
-        int h = n.hashCode() & 0x7fffffff; // J-P1-4：Math.abs(MIN_VALUE) 仍是负数，会让 groups[负数] 越界
-        String[] groups = {"blue", "green", "purple", "orange", "teal", "gray"};
-        String g = groups[h % groups.length];
-        int res;
-        switch (g) {
-            case "blue": res = R.color.svc_tint_blue; break;
-            case "green": res = R.color.svc_tint_green; break;
-            case "purple": res = R.color.svc_tint_purple; break;
-            case "orange": res = R.color.svc_tint_orange; break;
-            case "teal": res = R.color.svc_tint_teal; break;
-            default: res = R.color.svc_tint_gray; break;
-        }
-        return ctx.getColor(res);
+        int h = n.hashCode() & 0x7fffffff; // J-P1-4：Math.abs(MIN_VALUE) 仍是负数，会让下标越界
+        return ctx.getColor(LETTER_TINTS[h % LETTER_TINTS.length]);
     }
 
     /** 方向 A 图标块（1.0.130 起，服务列表 / 任务列表 / 选择器三处共用）：
@@ -341,6 +333,7 @@ public final class SvcIcon {
      *  sizeDp×sizeDp 的 LayoutParams，调用方要加边距时再换一套 LayoutParams。 */
     public static android.view.View tileView(Context ctx, String icon, String name,
                                              int sizeDp, boolean active) {
+        if (sizeDp <= 0) sizeDp = 44;
         android.widget.FrameLayout f = new android.widget.FrameLayout(ctx);
         int px = dp(ctx, sizeDp);
         f.setLayoutParams(new android.view.ViewGroup.LayoutParams(px, px));
@@ -352,7 +345,7 @@ public final class SvcIcon {
             f.setBackground(bg);
             android.widget.TextView tv = new android.widget.TextView(ctx);
             tv.setText(letterFor(name));
-            tv.setTextSize(20);
+            tv.setTextSize(21);
             tv.setTypeface(null, android.graphics.Typeface.BOLD);
             tv.setTextColor(0xffffffff);
             tv.setGravity(android.view.Gravity.CENTER);
@@ -364,40 +357,29 @@ public final class SvcIcon {
         }
         int d = drawable(icon);
         if (d == 0) return f; // 未知图标：空块，调用方先回退到 letter 再调这里
-        if (isOfficial(icon)) {
+        boolean official = isOfficial(icon);
+        int bgColor;
+        if (official && active && "magpie".equals(icon) && UiHelper.isNight(ctx)) {
             // 1.0.130：magpie 是黑鸟 logo，深色下 svc_bg_teal（#173a3a）对比太低看不清，
             // 深色模式只给它用浅色淡青底（= 浅色模式的 svc_bg_teal #e3f5f5），logo 本身不动。
             // 其余 4 个官方 logo 在深色底上没问题，不动。
-            int bgColor;
-            if (active && "magpie".equals(icon) && isNight(ctx)) {
-                bgColor = 0xFFE3F5F5;
-            } else {
-                bgColor = active ? ctx.getColor(bgRes(icon))
-                        : ctx.getColor(R.color.svc_icon_stopped_bg);
-            }
-            bg.setColor(bgColor);
-            f.setBackground(bg);
-            android.widget.ImageView iv = new android.widget.ImageView(ctx);
-            iv.setImageResource(d);
-            if (!active) {
-                iv.setColorFilter(ctx.getColor(R.color.dot_stopped),
-                        android.graphics.PorterDuff.Mode.SRC_IN);
-            }
-            int pad = dp(ctx, 9);
-            iv.setPadding(pad, pad, pad, pad);
-            iv.setLayoutParams(new android.widget.FrameLayout.LayoutParams(
-                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                    android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
-            f.addView(iv);
-            return f;
+            bgColor = 0xFFE3F5F5;
+        } else if (official) {
+            bgColor = active ? ctx.getColor(bgRes(icon))
+                    : ctx.getColor(R.color.svc_icon_stopped_bg);
+        } else {
+            bgColor = active ? ctx.getColor(tintRes(icon))
+                    : ctx.getColor(R.color.svc_icon_stopped_bg);
         }
-        bg.setColor(active ? ctx.getColor(tintRes(icon))
-                : ctx.getColor(R.color.svc_icon_stopped_bg));
+        bg.setColor(bgColor);
         f.setBackground(bg);
         android.widget.ImageView iv = new android.widget.ImageView(ctx);
         iv.setImageResource(d);
-        iv.setColorFilter(active ? 0xffffffff : ctx.getColor(R.color.dot_stopped),
-                android.graphics.PorterDuff.Mode.SRC_IN);
+        if (!official || !active) {
+            // 普通图标白字形（停了变灰）；官方 logo 不染色，只有停了才压灰。
+            iv.setColorFilter(active ? 0xffffffff : ctx.getColor(R.color.dot_stopped),
+                    android.graphics.PorterDuff.Mode.SRC_IN);
+        }
         int pad = dp(ctx, 9);
         iv.setPadding(pad, pad, pad, pad);
         iv.setLayoutParams(new android.widget.FrameLayout.LayoutParams(
@@ -405,12 +387,6 @@ public final class SvcIcon {
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
         f.addView(iv);
         return f;
-    }
-
-    /** 是否深色模式（1.0.130：magpie 深色底对比修正用）。 */
-    private static boolean isNight(Context ctx) {
-        return (ctx.getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
     }
 
     private static int dp(Context ctx, float v) {

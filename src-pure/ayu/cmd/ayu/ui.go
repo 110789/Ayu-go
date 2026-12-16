@@ -297,7 +297,8 @@ func (u *UI) pick(title string, items []string, cur string) int {
 }
 
 func tailFile(path string, lines int) []string {
-	b, err := os.ReadFile(path)
+	// 只读尾部：大日志不全量读进内存（readLogTail 按 seek 读）。
+	b, err := readLogTail(path, 64*1024)
 	if err != nil || len(b) == 0 {
 		return nil
 	}

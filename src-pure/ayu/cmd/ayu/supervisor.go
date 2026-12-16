@@ -93,14 +93,13 @@ func (d *Daemon) svcLog(s Service, format string, a ...any) {
 // 与停那行一致（只在 s.Log 时写）。开机流程不走这里（走 bootLogSvc），
 // 不会重复记两行；启动失败返回错误时不记。
 func (d *Daemon) logStartMsg(id, msg string) {
+	if strings.Contains(msg, "等待") {
+		return // 等待一句已由 gateBlocked 记过
+	}
 	if s, found := d.svcByID(id); found {
 		d.svcLog(s, "%s", msg)
 	}
 }
-
-// resolveID is kept as the single place service identifiers pass through;
-// the pure edition has no magic aliases such as the old "core".
-func (d *Daemon) resolveID(id string) string { return id }
 
 func (d *Daemon) markDesired(id string, v bool) {
 	d.mu.Lock()
@@ -147,10 +146,52 @@ func (d *Daemon) recordGaveUp(s Service) {
 	d.notifySvcGaveUp(s)
 }
 
+// clearGaveUp 同步清持久告警与重启预算的 GaveUp 标志：只清
+// 告警的话 startSvc 成功后 report 仍显示已放弃、tryRestart
+// 仍被 ri.GaveUp 挡住。Count 预算不清，稳定后由 noteStable
+// 或手动 resetBackoff 清。
 func (d *Daemon) clearGaveUp(id string) {
 	d.mu.Lock()
 	delete(d.alerts, id)
+	if ri := d.rst[id]; ri != nil {
+		ri.GaveUp = false
+	}
 	d.mu.Unlock()
+}
+
+// svcOpEntry 同一服务的启停串行锁（引用计数，表不无限涨）。
+type svcOpEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// acquireSvcOp 同服务 start/stop 串行化：start 见 stop 在途
+// （或反之）等它收敛再继续，不再出现 stop 等待期间 start
+// 报已在运行、随后被 stop 杀掉的窗口。不同服务互不阻塞。
+// 锁顺序：svcOp → opMu → mu，持 svcOp 时不拿 svcOpsMu 以外
+// 的表锁；任何路径不得在持 opMu/mu 时 acquireSvcOp。
+func (d *Daemon) acquireSvcOp(id string) func() {
+	d.svcOpsMu.Lock()
+	if d.svcOps == nil {
+		d.svcOps = map[string]*svcOpEntry{}
+	}
+	e := d.svcOps[id]
+	if e == nil {
+		e = &svcOpEntry{}
+		d.svcOps[id] = e
+	}
+	e.refs++
+	d.svcOpsMu.Unlock()
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		d.svcOpsMu.Lock()
+		e.refs--
+		if e.refs == 0 && d.svcOps[id] == e {
+			delete(d.svcOps, id)
+		}
+		d.svcOpsMu.Unlock()
+	}
 }
 
 // groupCache 把 pidsInGroup 的结果按组首 PID 记忆化，供单次 report()
@@ -200,17 +241,21 @@ func (d *Daemon) cachedDiscovered(s Service) []int {
 // 活着的 PID。scanDesc 在告警里点名这次扫描的特征（如 Match 串、
 // Exe 或脚本路径）。
 func (d *Daemon) verifyAndCacheFound(s Service, found []int, scanDesc string) []int {
-	if len(found) > 0 {
-		// 扫描与返回之间进程可能已死：按 PID+启动时间再验一次，
-		// 免得把已死的 PID 当成在跑（后续 stop 会对它发信号）。
-		var alive []int
-		for _, pid := range found {
-			if start := procStartTime(pid); start != "" && procAlive(pid, start) {
-				alive = append(alive, pid)
-			}
-		}
-		found = alive
+	if len(found) == 0 {
+		return found
 	}
+	// 扫描与返回之间进程可能已死：每个 PID 只读一次 stat，
+	// 状态+启动时间一起验（旧版同一 PID 读三次 stat），
+	// 免得把已死的 PID 当成在跑（后续 stop 会对它发信号）。
+	var alive []int
+	identities := make([]procInfo, 0, len(found))
+	for _, pid := range found {
+		if st, start, ok := procStat(pid); ok && st != 'Z' && st != 'X' && start != "" {
+			alive = append(alive, pid)
+			identities = append(identities, procInfo{PID: pid, Start: start})
+		}
+	}
+	found = alive
 	if len(found) > 0 {
 		// 命中多个不同可执行文件：匹配特征很可能太通用，告警一次，
 		// 免得停服务时误伤同名进程。仍返回命中结果（老服务不断），
@@ -225,29 +270,11 @@ func (d *Daemon) verifyAndCacheFound(s Service, found []int, scanDesc string) []
 		if len(distinct) > 1 {
 			d.lg.Printf("服务 %s 的 %s 命中多个不同可执行文件 %v，请收紧匹配特征", s.ID, scanDesc, distinct)
 		}
-		identities := make([]procInfo, 0, len(found))
-		for _, pid := range found {
-			if start := procStartTime(pid); start != "" {
-				identities = append(identities, procInfo{PID: pid, Start: start})
-			}
-		}
 		d.mu.Lock()
 		d.discovered[s.ID] = identities
 		d.mu.Unlock()
 	}
 	return found
-}
-
-// logAdopted 记下一次兜底认领的 PID + cmdline（H5）：认领悄无声息
-// 是同 exe 碰撞（H1）的根源，日志里必须留痕。
-func (d *Daemon) logAdopted(s Service, pids []int) {
-	for _, pid := range pids {
-		cmdline := ""
-		if b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline"); err == nil {
-			cmdline = strings.ReplaceAll(strings.TrimRight(string(b), "\x00"), "\x00", " ")
-		}
-		d.lg.Printf("服务 %s 认领脱离进程 %d：%s", s.ID, pid, cmdline)
-	}
 }
 
 // adoptScanDesc 返回兜底认领这次扫描的特征描述，供告警/日志点名。
@@ -416,10 +443,98 @@ func (d *Daemon) scanExeAdopt(s Service) []int {
 	return kept
 }
 
+// appPkgOf 返回应用服务的包名身份：优先 AppPackage，旧配置没填时
+// Match 本身像包名（无空格、含点）也按包名认活。
+func appPkgOf(s Service) string {
+	if s.AppPackage != "" {
+		return s.AppPackage
+	}
+	if s.Match != "" && !strings.Contains(s.Match, " ") && strings.Contains(s.Match, ".") {
+		return s.Match
+	}
+	return ""
+}
+
 func (d *Daemon) pidsOf(s Service, cache ...groupCache) []int {
 	var gc groupCache
 	if len(cache) > 0 {
 		gc = cache[0]
+	}
+	return d.pidsOfWithApp(s, gc, nil)
+}
+
+// pidsNegTTL pidsOf 负结果缓存时长：waitGone 200ms 一轮、
+// report/featureTick 反复查不在跑的服务时，不每轮全扫
+// /proc（包名/Match/认领扫描）。只缓存空结果且很短，进程
+// 外部起来最多晚这么久被认出；登记变化（procs/children/
+// discovered 身份变了）键就变、立即失效。
+const pidsNegTTL = 300 * time.Millisecond
+
+type pidsNegEntry struct {
+	at  time.Time
+	key string
+}
+
+// pidsNegKey 负缓存键：服务身份特征 + 登记身份，任一变化
+// 都不吃旧负结果。
+func (d *Daemon) pidsNegKey(s Service) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return fmt.Sprintf("%s|%s|%s|%s|%s|%s|%q|%v|%v|%v",
+		s.Kind, s.Exe, s.Match, appPkgOf(s), s.StartCmd, s.Dir, s.Args,
+		d.procs[s.ID], d.children[s.ID], d.discovered[s.ID])
+}
+
+// invalidatePidsNeg 清掉一个服务的负缓存（启动登记/停止后）。
+func (d *Daemon) invalidatePidsNeg(id string) {
+	d.mu.Lock()
+	delete(d.pidsNeg, id)
+	d.mu.Unlock()
+}
+
+// pidsOfWithApp 同 pidsOf，appFound 是本轮包名扫描快照
+// （scanAppPackages 结果）：包名在快照里就用快照结果
+// （含空结果），不在才单独扫。nil 快照等于每次现扫。
+// 空结果走短 TTL 负缓存（快照命中是新鲜扫描，不吃缓存）。
+func (d *Daemon) pidsOfWithApp(s Service, gc groupCache, appFound map[string][]int) []int {
+	if _, inSnap := appFound[appPkgOf(s)]; !(s.Kind == "app" && inSnap) {
+		{
+			key := d.pidsNegKey(s)
+			d.mu.Lock()
+			if e, ok := d.pidsNeg[s.ID]; ok && e.key == key && time.Since(e.at) < pidsNegTTL {
+				d.mu.Unlock()
+				return nil
+			}
+			d.mu.Unlock()
+			found := d.pidsOfWithAppUncached(s, gc, appFound)
+			d.mu.Lock()
+			if len(found) == 0 {
+				if d.pidsNeg == nil {
+					d.pidsNeg = map[string]pidsNegEntry{}
+				}
+				d.pidsNeg[s.ID] = pidsNegEntry{at: time.Now(), key: key}
+			} else {
+				delete(d.pidsNeg, s.ID)
+			}
+			d.mu.Unlock()
+			return found
+		}
+	}
+	return d.pidsOfWithAppUncached(s, gc, appFound)
+}
+
+func (d *Daemon) pidsOfWithAppUncached(s Service, gc groupCache, appFound map[string][]int) []int {
+	// 应用服务存活按包名进程判定：启动命令退出不等于应用退出，
+	// 应用进程在跑就不重复启动（1.0.194）。
+	if s.Kind == "app" && appPkgOf(s) != "" {
+		pkg := appPkgOf(s)
+		found, inSnap := appFound[pkg]
+		if !inSnap {
+			found = scanAppPackage(pkg)
+		}
+		if len(found) > 0 {
+			return d.verifyAndCacheFound(s, found, "包名 "+pkg)
+		}
 	}
 	d.mu.Lock()
 	pi, tracked := d.procs[s.ID]
@@ -434,7 +549,7 @@ func (d *Daemon) pidsOf(s Service, cache ...groupCache) []int {
 		if left := d.pidsInGroupCached(gc, pi.PID); len(left) > 0 {
 			var alive []int
 			for _, pid := range left {
-				if start := procStartTime(pid); start != "" && procAlive(pid, start) {
+				if st, start, ok := procStat(pid); ok && st != 'Z' && st != 'X' && start != "" {
 					alive = append(alive, pid)
 				}
 			}
@@ -450,11 +565,7 @@ func (d *Daemon) pidsOf(s Service, cache ...groupCache) []int {
 			return found
 		}
 		if s.Kind != "app" {
-			found := d.verifyAndCacheFound(s, d.adoptDetached(s, pi), d.adoptScanDesc(s))
-			if len(found) > 0 {
-				d.logAdopted(s, found)
-			}
-			return found
+			return d.verifyAndCacheFound(s, d.adoptDetached(s, pi), d.adoptScanDesc(s))
 		}
 		// app 的直系子进程死了：落到下面的发现逻辑再扫一次，
 		// 免得 app 还在跑却被判停。
@@ -483,13 +594,38 @@ func (d *Daemon) pidsOf(s Service, cache ...groupCache) []int {
 	return d.verifyAndCacheFound(s, found, fmt.Sprintf("Match %q", s.Match))
 }
 
+// normalizeAppStartCmd 把应用模板的旧 monkey 启动命令替换为
+// 确定性 cmd activity start；其余命令原样返回。
+func normalizeAppStartCmd(s Service) string {
+	if s.Kind != "app" {
+		return s.StartCmd
+	}
+	pkg := appPkgOf(s)
+	if pkg == "" {
+		return s.StartCmd
+	}
+	launch := "cmd activity start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p " + pkg
+	switch strings.TrimSpace(s.StartCmd) {
+	case "monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1":
+		return launch
+	case "monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1; sleep 1; input keyevent 3",
+		"monkey -p " + pkg + " -c android.intent.category.LAUNCHER 1; sleep 2; input keyevent 3":
+		return launch + "; sleep 1; input keyevent 3"
+	}
+	return s.StartCmd
+}
+
 func (d *Daemon) buildCmd(s Service) (*exec.Cmd, *os.File, error) {
 	var cmd *exec.Cmd
 	var logf *os.File
 	switch {
 	case s.StartCmd != "":
 		// 自定义启动命令优先于程序路径/参数：整条命令交给 shell 跑。
-		cmd = exec.Command(taskShell(), "-c", s.StartCmd)
+		// 旧 monkey 模板运行时替换为确定性启动（1.0.196）：
+		// monkey 带伪随机事件可能误触界面产生副作用，已保存
+		// 的旧配置不用手改也生效；用户手改过的命令不匹配
+		// 模板、原样执行。
+		cmd = exec.Command(taskShell(), "-c", normalizeAppStartCmd(s))
 	case s.Kind == "script":
 		script := s.Exe
 		if !filepath.IsAbs(script) {
@@ -554,11 +690,33 @@ func (d *Daemon) buildCmd(s Service) (*exec.Cmd, *os.File, error) {
 	return cmd, logf, nil
 }
 
+// appPackageAliveGrace 启动命令退出后宽限核查包名进程：应用进程
+// 可能比启动命令晚一拍出现，宽限内出现即算应用在跑。
+func appPackageAliveGrace(pkg string) bool {
+	for i := 0; i < 15; i++ {
+		if len(scanAppPackage(pkg)) > 0 {
+			return true
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return false
+}
+
 func (d *Daemon) reap(id string, cmd *exec.Cmd) {
 	err := cmd.Wait()
 	message := "退出码 0"
 	if err != nil {
 		message = err.Error()
+	}
+	// 应用启动命令退出而包名进程还在跑：不是服务退出，不记退出
+	// 原因、不触发监督重启（1.0.194）。
+	if s, found := d.svcByID(id); found && s.Kind == "app" && appPkgOf(s) != "" && appPackageAliveGrace(appPkgOf(s)) {
+		d.mu.Lock()
+		if owned, ok := d.children[id]; ok && owned.PID == cmd.Process.Pid {
+			delete(d.children, id)
+		}
+		d.mu.Unlock()
+		return
 	}
 	d.mu.Lock()
 	if owned, ok := d.children[id]; ok && owned.PID == cmd.Process.Pid {
@@ -678,6 +836,11 @@ func (d *Daemon) daemonStartCutoff() procInfo {
 // （daemonStartCutoff），更早的绝不认领。
 func (d *Daemon) scanOwnInstance(s Service) []int {
 	since := d.daemonStartCutoff()
+	if s.Kind == "app" && appPkgOf(s) != "" {
+		if found := scanAppPackage(appPkgOf(s)); len(found) > 0 {
+			return found
+		}
+	}
 	if s.Match != "" {
 		if found := scanCmdline(s.Match); len(found) > 0 {
 			return filterStartedAfter(found, since)
@@ -716,10 +879,36 @@ func (d *Daemon) startSvc(id string, byUser bool) (string, error) {
 		return "", fmt.Errorf("守护进程正在退出")
 	}
 	defer d.opsWG.Done()
+	// 同服务启停串行化：stop 在途时等它收敛再判存活/门控，
+	// 不报假的已在运行后又被 stop 杀掉。
+	releaseSvcOp := d.acquireSvcOp(id)
+	defer releaseSvcOp()
 	defer d.saveState()
 	s, found := d.svcByID(id)
 	if !found {
 		return "", fmt.Errorf("没有这个服务: %s", id)
+	}
+	// 门控单一收口（1.0.189）：条件是服务的运行许可（Tasker/
+	// Automate 的 profile 语义），所有启动路径——手动 start/
+	// restart/startall、开机、监督重启、探活重启、条件/依赖
+	// 拉起——统一在这里过 startGate，未满足不启动、记等待
+	// 状态与具体原因，返回等待消息而不是错误，门开后由
+	// featureTick 自动拉起。已在运行的服务不在这里停，条件
+	// 变不满足时由 featureTick 自动停。
+	if ok, reason := d.startGate(s); !ok {
+		if len(d.pidsOf(s)) == 0 {
+			d.mu.Lock()
+			want := d.desired[id]
+			suppressed := d.feat != nil && d.feat.phase[id] == phaseSuppressed
+			d.mu.Unlock()
+			// 手动停抑制中不复活 desired：Auto/等门重试路径
+			// 不能把刚手动停掉的服务又记成期望运行。
+			if !suppressed && (byUser || want || s.Auto) {
+				d.markDesired(id, true)
+			}
+			d.gateBlocked(s, reason)
+			return s.Name + " " + reason + "，就绪后自动启动", nil
+		}
 	}
 	// 临界区只包“查进程 + 构建命令 + 启动 + 登记”这几行：改 desired/
 	// procs/children 状态的操作受 opMu 保护；waitReady 的等待不在锁里，
@@ -730,16 +919,29 @@ func (d *Daemon) startSvc(id string, byUser bool) (string, error) {
 		// 已在运行只返回、不写 desired：监督器触发的 startSvc
 		//（byUser==false）不能在并发 stop 的窗口里把刚停掉的
 		// 服务复活；用户手动 start 时 desired 本来就是 true。
+		// 阶段记 started（手动停抑制除外）：不记的话阶段停在
+		// idle/waiting，之后划卡杀掉进程，开机/等门路径会把
+		// 它当新周期误拉起（1.0.195）。进程来源由观察器判定：
+		// 上次观察不在跑、这次出现且非 Ayu-go 拉起的记外部。
+		d.observeAppProcess(s, p)
+		d.mu.Lock()
+		d.ensureFeatLocked()
+		if d.feat.phase[id] != phaseSuppressed {
+			d.feat.phase[id] = phaseStarted
+			delete(d.feat.gateLogged, id)
+		}
+		d.mu.Unlock()
 		if byUser {
 			d.markDesired(id, true)
 		}
+		d.clearGaveUp(id)
 		return fmt.Sprintf("%s 已在运行  PID %v", s.Name, p), nil
 	}
 	if !byUser {
-		// 监督器触发的重启：再确认一次运行意图，免得和并发的手动停止
-		// 抢——刚被停掉的服务不应被排队的重启又拉起来。
+		// 自动路径再确认一次运行意图，免得和并发的手动停止
+		// 抢——刚被停掉的服务不应被排队的重启/等门又拉起来。
 		d.mu.Lock()
-		want := d.desired[id]
+		want := d.desired[id] && !(d.feat != nil && d.feat.phase[id] == phaseSuppressed)
 		d.mu.Unlock()
 		if !want {
 			d.opMu.Unlock()
@@ -756,11 +958,19 @@ func (d *Daemon) startSvc(id string, byUser bool) (string, error) {
 	// 人不能当成自家进程——那是端口守卫要拦的外来进程。
 	if found := d.scanOwnInstance(s); len(found) > 0 {
 		if adopted := d.verifyAndCacheFound(s, found, d.startupScanDesc(s)); len(adopted) > 0 {
-			d.logAdopted(s, adopted)
 			d.opMu.Unlock()
+			d.observeAppProcess(s, adopted)
+			d.mu.Lock()
+			d.ensureFeatLocked()
+			if d.feat.phase[id] != phaseSuppressed {
+				d.feat.phase[id] = phaseStarted
+				delete(d.feat.gateLogged, id)
+			}
+			d.mu.Unlock()
 			if byUser {
 				d.markDesired(id, true)
 			}
+			d.clearGaveUp(id)
 			return fmt.Sprintf("%s 已在运行  PID %v", s.Name, adopted), nil
 		}
 	}
@@ -835,14 +1045,36 @@ func (d *Daemon) startSvc(id string, byUser bool) (string, error) {
 	// app 服务也记 procs：守护进程重启后 loadState 才能按 PID+启动时间
 	// 恢复它，无 Match 的 app 服务不再被重复拉起。
 	d.procs[id] = identity
+	delete(d.pidsNeg, id)
 	d.desired[id] = true
+	{
+		d.ensureFeatLocked()
+		// 启动成功即消费等门并记本轮已启动：之后进程被外杀
+		// 且没开崩溃守护时，等门残留不能把它又拉起来
+		// （1.0.190）。手动停抑制不覆盖：启动在途时用户按了
+		// 停止，抑制须留到手动启动/改条件值重存才解除，与已在
+		// 运行早返回分支同口径。
+		if d.feat.phase[id] != phaseSuppressed {
+			d.feat.phase[id] = phaseStarted
+		}
+		delete(d.feat.gateLogged, id)
+		// 新进程的探活结论从零开始：上一轮的 healthOK 留着会
+		// 让 dependencyReady 在还没探过新进程时就放行下级，
+		// healthFails 留着会让新进程少一次失败就被判假死。
+		delete(d.feat.healthSeen, id)
+		delete(d.feat.healthOK, id)
+		delete(d.feat.healthFails, id)
+		delete(d.feat.healthNext, id)
+	}
 	d.mu.Unlock()
 	d.opMu.Unlock()
+	d.noteAppLaunched(s)
 	go d.reap(id, cmd)
 	d.requestSupervision()
 	d.waitReady(s)
 	d.saveState()
 	pids := d.pidsOf(s)
+	d.noteAppLaunchedPIDs(s, pids)
 	if len(pids) == 0 {
 		if byUser {
 			d.markDesired(id, false)
@@ -922,11 +1154,20 @@ func (d *Daemon) killSvc(id string, pids []int, sig syscall.Signal) {
 }
 
 func (d *Daemon) stopSvc(id string) (string, error) {
+	return d.stopSvcMode(id, false)
+}
+
+// stopSvcMode keepDesired=true 是条件停止：关进程不关开关，
+// desired 保留，条件翻转回来自动拉起。
+func (d *Daemon) stopSvcMode(id string, keepDesired bool) (string, error) {
 	// 退出已开始时直接拒绝：不再往可能已归零的 WaitGroup 上 Add。
 	if !d.opsAdd() {
 		return "", fmt.Errorf("守护进程正在退出")
 	}
 	defer d.opsWG.Done()
+	releaseSvcOp := d.acquireSvcOp(id)
+	defer releaseSvcOp()
+	defer func() { d.invalidatePidsNeg(id) }()
 	defer d.saveState()
 	s, found := d.svcByID(id)
 	if !found {
@@ -945,13 +1186,40 @@ func (d *Daemon) stopSvc(id string) (string, error) {
 		prevRst = &cp
 	}
 	prevAlert, hadAlert := d.alerts[id]
+	// 等门/探活标记同样先快照再清：停止就是取消“等门开自动
+	// 启动”的意图，phase=waiting 留着会在门开时把刚停掉的服务
+	// 又拉起来（desired 已清时 featureTick 会删它，但条件翻转
+	// 路径不看 desired、看 phase/Auto，窗口真实存在）；
+	// 探活结论是旧进程的，停后不能再给依赖判定用。停失败时
+	// 与预算/告警一起恢复。
+	var prevPhase svcPhase
+	var prevHealthSeen, prevHealthOK bool
+	var prevGateLogged string
+	var prevHealthFails int
+	if d.feat != nil {
+		prevPhase = d.feat.phase[id]
+		prevGateLogged = d.feat.gateLogged[id]
+		prevHealthSeen = d.feat.healthSeen[id]
+		prevHealthOK = d.feat.healthOK[id]
+		prevHealthFails = d.feat.healthFails[id]
+		if d.feat.phase[id] == phaseWaiting {
+			delete(d.feat.phase, id)
+		}
+		delete(d.feat.gateLogged, id)
+		delete(d.feat.healthSeen, id)
+		delete(d.feat.healthOK, id)
+		delete(d.feat.healthFails, id)
+	}
 	d.mu.Unlock()
-	d.markDesired(id, false)
+	if !keepDesired {
+		d.markDesired(id, false)
+	}
 	d.resetBackoff(id)
 	pids := d.pidsOf(s)
 	d.opMu.Unlock()
 	if len(pids) == 0 {
 		// 服务没在跑：直接返回，不跑自定义停止命令。
+		d.noteAppStopped(s)
 		d.dropProc(id)
 		return fmt.Sprintf("%s 未在运行", s.Name), nil
 	}
@@ -961,7 +1229,9 @@ func (d *Daemon) stopSvc(id string) (string, error) {
 		// 进程再发信号。
 		pids = d.pidsOf(s)
 		if len(pids) == 0 {
+			d.noteAppStopped(s)
 			d.dropProc(id)
+			d.svcLog(s, "%s 已停止", s.Name)
 			return fmt.Sprintf("已停止 %s", s.Name), nil
 		}
 	}
@@ -969,7 +1239,6 @@ func (d *Daemon) stopSvc(id string) (string, error) {
 	// 整个进程组，同组内等待期间新起的进程也会被带走；只有认领来的
 	// 进程（无直系子进程）才按单个 PID 杀，SIGKILL 也只补最初这批。
 	targets := pids
-	d.svcLog(s, "停止 %s：待杀 PID %v", s.Name, targets)
 	d.opMu.Lock()
 	d.killSvc(id, targets, s.stopSig())
 	d.opMu.Unlock()
@@ -997,10 +1266,30 @@ func (d *Daemon) stopSvc(id string) (string, error) {
 			d.markDesired(id, true)
 		}
 		d.restoreStopSnapshot(id, prevRst, prevAlert, hadAlert)
+		d.mu.Lock()
+		if d.feat != nil {
+			if prevPhase == phaseWaiting {
+				d.feat.phase[id] = phaseWaiting
+			}
+			if prevGateLogged != "" {
+				d.feat.gateLogged[id] = prevGateLogged
+			}
+			if prevHealthSeen {
+				d.feat.healthSeen[id] = true
+				d.feat.healthOK[id] = prevHealthOK
+			}
+			if prevHealthFails > 0 {
+				d.feat.healthFails[id] = prevHealthFails
+			}
+		}
+		d.mu.Unlock()
+		d.noteAppLaunchedPIDs(s, left)
 		return "", fmt.Errorf("%s 仍在运行 PID %v", s.Name, left)
 	}
+	d.noteAppStopped(s)
 	d.dropProc(id)
 	d.saveState()
+	d.svcLog(s, "%s 已停止", s.Name)
 	return fmt.Sprintf("已停止 %s", s.Name), nil
 }
 
@@ -1051,26 +1340,416 @@ func (d *Daemon) runStopCmd(s Service) {
 		if ctx.Err() == context.DeadlineExceeded && cmd.Process != nil {
 			killGroup(cmd.Process.Pid, syscall.SIGKILL)
 		}
-		d.svcLog(s, "停止命令退出异常 %s: %v", s.Name, err)
+		// 只记一句失败原因，不转储命令输出。
 		if trimmed := strings.TrimSpace(out.String()); trimmed != "" {
-			lines := strings.Split(trimmed, "\n")
-			if len(lines) > 5 {
-				lines = lines[:5]
-			}
-			d.svcLog(s, "停止命令输出 %s:\n%s", s.Name, strings.Join(lines, "\n"))
+			first, _, _ := strings.Cut(trimmed, "\n")
+			d.svcLog(s, "%s 停止命令失败: %v（%s）", s.Name, err, first)
+		} else {
+			d.svcLog(s, "%s 停止命令失败: %v", s.Name, err)
 		}
 	}
 }
 
+// observeAppProcess 维护应用服务进程代际（1.0.195/1.0.197）：
+// 存活基线、Ayu-go 拉起记录、外杀压制标记。不记日志（1.0.203
+// 只留结果行，进程出现/消失不是结果）。
+//
+// 消失须连续 2 次观察确认才置压制/清代际：pidsOf 一轮扫描
+// 瞬时为空（进程切换、扫描竞态）时，旧版一轮就清掉
+// appAyuPIDs/appLaunchAt 并置 appSuppress，下一轮同一
+// Ayu-go 拉起的 PID 重现会被认成外部复活 force-stop 自己。
+// 单轮消失不动作、代际原样保留；进程重现清计数。真划卡
+// 连续两轮扫不到照常确认，之后外部新 PID 仍被压制，手动
+// 打开界面仍放行。两次观察须隔开 appGoneConfirmGap：主循环
+// 同一轮里 superviseOnce 与 featureTick 背靠背各观察一次，
+// 两次扫描落在同一瞬时空窗里不算两轮确认。
+const appGoneConfirmGap = 2 * time.Second
+
+func (d *Daemon) observeAppProcess(s Service, pids []int) {
+	if s.Kind != "app" || s.Hidden {
+		return
+	}
+	f := d.features()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	phase := f.phase[s.ID]
+	alive := len(pids) > 0
+	seen, wasAlive := f.appSeen[s.ID], f.appAlive[s.ID]
+	f.appSeen[s.ID] = true
+	if alive {
+		delete(f.appGoneMisses, s.ID)
+		delete(f.appGoneAt, s.ID)
+		f.appAlive[s.ID] = true
+	} else if seen && wasAlive {
+		if f.appGoneMisses[s.ID] == 0 {
+			f.appGoneMisses[s.ID] = 1
+			f.appGoneAt[s.ID] = time.Now()
+			// 单轮漏扫：不记退出、不置压制、不清代际，
+			// appAlive 保持已确认的在跑，等下一轮复核。
+			return
+		}
+		if time.Since(f.appGoneAt[s.ID]) < appGoneConfirmGap {
+			// 与第一次消失观察太近（同一主循环轮次的重复
+			// 观察）：不计数，等真正隔开的下一轮。
+			return
+		}
+		// 连续两轮消失确认这一代进程结束：拉起记录一并
+		// 清掉，下次出现时按新进程判来源，旧 PID 被复用
+		// 也不会误认成 Ayu-go 拉起。
+		delete(f.appGoneMisses, s.ID)
+		delete(f.appGoneAt, s.ID)
+		f.appAlive[s.ID] = false
+		delete(f.appAyuPIDs, s.ID)
+		delete(f.appLaunchAt, s.ID)
+		delete(f.appUserOpened, s.ID)
+		if phase == phaseStarted && !s.Restart {
+			// 本轮已启动过被外部杀掉（划卡/进程管理）：本轮
+			// 周期内无界面复活一律压制（1.0.196 通用压制），
+			// 直到条件真实翻转一轮或手动启动/手动打开界面。
+			f.appSuppress[s.ID] = true
+		}
+	} else {
+		// 首次观察或已确认不在跑：基线就是不在跑。
+		delete(f.appGoneMisses, s.ID)
+		delete(f.appGoneAt, s.ID)
+		f.appAlive[s.ID] = false
+	}
+}
+
+// topActivityPkg 返回当前前台 Activity 的包名（dumpsys 解析）。
+// 读不到返回未知，压制判定按“无前台界面”处理前须先确认
+// 进程不是用户刚打开的——读不到时不压制，避免误杀用户
+// 正在用的应用（fail-safe）。
+var topActivityPkg = func() (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "dumpsys", "activity", "activities").Output()
+	if err != nil {
+		return "", false
+	}
+	return parseTopActivity(string(out))
+}
+
+func parseTopActivity(out string) (string, bool) {
+	for _, line := range strings.Split(out, "\n") {
+		for _, key := range []string{"topResumedActivity=", "mResumedActivity:", "ResumedActivity:"} {
+			i := strings.Index(line, key)
+			if i < 0 {
+				continue
+			}
+			rest := line[i+len(key):]
+			// 形如 ActivityRecord{hash u0 com.pkg/.MainActivity t123}
+			for _, field := range strings.Fields(rest) {
+				if j := strings.Index(field, "/"); j > 0 && strings.Contains(field[:j], ".") {
+					return field[:j], true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// forceStopApp 通用压制的执行动作：force-stop 整个包。
+var forceStopApp = func(pkg string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "cmd", "activity", "force-stop", pkg).Run()
+}
+
+// topLookup 是前台 Activity 查询：一轮观察里多个候选共用
+// 一次 dumpsys（fork 外部命令），不每个服务各查一次。
+type topLookup func() (string, bool)
+
+func lazyTopLookup() topLookup {
+	called := false
+	var top string
+	var known bool
+	return func() (string, bool) {
+		if !called {
+			called = true
+			top, known = topActivityPkg()
+		}
+		return top, known
+	}
+}
+
+// maybeSuppressApp 通用压制（1.0.196，用户要求不能只针对性
+// 修复）：应用服务进程在跑，但不该在跑时 force-stop：
+//   - 带条件且已确认条件不满足（真实持续翻转后），或
+//   - 本轮外杀/手动停后无界面复活（appSuppress，含粘性
+//     服务被系统重启、应用自启拉起等一切外部来源）。
+//
+// 放行：Ayu-go 自己拉起的进程（正常停止路径处理）、用户
+// 手动点图标打开界面（前台 Activity 是该包，本代进程记
+// appUserOpened，之后切后台也不压制）、前台读不到（不误杀）。
+// 只对应用类服务、只在候选出现时才查前台，不常驻轮询。
+func (d *Daemon) maybeSuppressAppTop(s Service, pids []int, topFn topLookup) {
+	pkg := appPkgOf(s)
+	if s.Kind != "app" || s.Hidden || pkg == "" || len(pids) == 0 {
+		return
+	}
+	f := d.features()
+	d.mu.Lock()
+	phase := f.phase[s.ID]
+	suppress := f.appSuppress[s.ID] || phase == phaseSuppressed
+	condUnsat := s.hasConditions() && !s.CondDisabled && f.condKnown[s.ID] && !f.condPrev[s.ID]
+	userOpened := f.appUserOpened[s.ID]
+	ayuPIDs := f.appAyuPIDs[s.ID]
+	launchAt := f.appLaunchAt[s.ID]
+	already := f.appSuppressing[s.ID]
+	d.mu.Unlock()
+	if userOpened || already || (!suppress && !condUnsat) {
+		return
+	}
+	for _, pid := range pids {
+		if ayuPIDs[pid] {
+			return // Ayu-go 拉起的，条件停走正常停止路径
+		}
+	}
+	if !launchAt.IsZero() && time.Since(launchAt) < time.Minute {
+		return // Ayu-go 拉起慢启动宽限内
+	}
+	top, known := topFn()
+	if !known {
+		return
+	}
+	if top == pkg {
+		// 用户手动打开界面：放行本代进程，解除压制。
+		d.mu.Lock()
+		f.appUserOpened[s.ID] = true
+		delete(f.appSuppress, s.ID)
+		d.mu.Unlock()
+		return
+	}
+	d.mu.Lock()
+	if f.appSuppressing[s.ID] {
+		d.mu.Unlock()
+		return
+	}
+	f.appSuppressing[s.ID] = true
+	d.mu.Unlock()
+	if !d.opsAdd() {
+		d.mu.Lock()
+		delete(f.appSuppressing, s.ID)
+		d.mu.Unlock()
+		return
+	}
+	go func() {
+		defer d.opsWG.Done()
+		defer func() {
+			d.mu.Lock()
+			delete(f.appSuppressing, s.ID)
+			d.mu.Unlock()
+		}()
+		// 执行前复核：判定与 force-stop 之间用户可能已手动
+		// 启动/打开界面、条件可能已翻转满足、服务可能已删
+		// 或改包名。旧版直接 force-stop，会把刚手动打开的
+		// 应用杀掉。状态与前台都复核，前台读不到不压制。
+		if !d.suppressStillValid(s, pids) {
+			return
+		}
+		top, known := topActivityPkg()
+		if !known {
+			return
+		}
+		if top == pkg {
+			d.mu.Lock()
+			f.appUserOpened[s.ID] = true
+			delete(f.appSuppress, s.ID)
+			d.mu.Unlock()
+			return
+		}
+		err := forceStopApp(pkg)
+		// 压制照常执行，日志 60 秒冷却去重：应用反复无界面
+		// 复活时不刷屏，冷却后下一次压制再记一行。
+		d.mu.Lock()
+		logDue := time.Since(f.suppressLogAt[s.ID]) >= time.Minute
+		if logDue {
+			f.suppressLogAt[s.ID] = time.Now()
+		}
+		d.mu.Unlock()
+		if logDue {
+			if err != nil {
+				d.svcLog(s, "%s 压制失败: %v", s.Name, err)
+			} else {
+				d.svcLog(s, "%s 已压制", s.Name)
+			}
+		}
+	}()
+}
+
+// suppressStillValid 复核压制前提是否仍成立。
+func (d *Daemon) suppressStillValid(s Service, pids []int) bool {
+	cur, found := d.svcByID(s.ID)
+	if !found || cur.Hidden || cur.Kind != "app" || appPkgOf(cur) != appPkgOf(s) {
+		return false
+	}
+	f := d.features()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if f.appUserOpened[s.ID] {
+		return false
+	}
+	suppress := f.appSuppress[s.ID] || f.phase[s.ID] == phaseSuppressed
+	condUnsat := cur.hasConditions() && !cur.CondDisabled && f.condKnown[s.ID] && !f.condPrev[s.ID]
+	if !suppress && !condUnsat {
+		return false
+	}
+	for _, pid := range pids {
+		if f.appAyuPIDs[s.ID][pid] {
+			return false
+		}
+	}
+	if at := f.appLaunchAt[s.ID]; !at.IsZero() && time.Since(at) < time.Minute {
+		return false
+	}
+	return true
+}
+
+// noteAppLaunched 记录 Ayu-go 刚拉起应用服务：拉起时刻进宽限
+// 判定，waitReady 后认到的应用 PID 记为 Ayu-go 拉起。存活基线
+// 先记不在跑：启动命令退出、应用进程还没出现时监督看到的是
+// 消失，不能误记“进程已退出”；应用出现时由观察器更新基线。
+func (d *Daemon) noteAppLaunched(s Service) {
+	if s.Kind != "app" {
+		return
+	}
+	f := d.features()
+	d.mu.Lock()
+	f.appSeen[s.ID] = true
+	f.appAlive[s.ID] = false
+	f.appLaunchAt[s.ID] = time.Now()
+	delete(f.appAyuPIDs, s.ID)
+	delete(f.appGoneMisses, s.ID)
+	delete(f.appGoneAt, s.ID)
+	d.mu.Unlock()
+}
+
+// noteAppLaunchedPIDs 把 startSvc 认到的应用进程 PID 记为
+// Ayu-go 拉起并更新存活基线。
+func (d *Daemon) noteAppLaunchedPIDs(s Service, pids []int) {
+	if s.Kind != "app" || len(pids) == 0 {
+		return
+	}
+	f := d.features()
+	d.mu.Lock()
+	f.appSeen[s.ID] = true
+	f.appAlive[s.ID] = true
+	set := map[int]bool{}
+	for _, pid := range pids {
+		set[pid] = true
+	}
+	f.appAyuPIDs[s.ID] = set
+	delete(f.appGoneMisses, s.ID)
+	delete(f.appGoneAt, s.ID)
+	d.mu.Unlock()
+}
+
+// noteAppStopped 停止应用服务后更新存活基线：手动停/条件停的
+// 消失不记“进程已退出”，拉起记录清掉。
+func (d *Daemon) noteAppStopped(s Service) {
+	if s.Kind != "app" {
+		return
+	}
+	f := d.features()
+	d.mu.Lock()
+	f.appSeen[s.ID] = true
+	f.appAlive[s.ID] = false
+	delete(f.appAyuPIDs, s.ID)
+	delete(f.appLaunchAt, s.ID)
+	delete(f.appUserOpened, s.ID)
+	delete(f.appGoneMisses, s.ID)
+	delete(f.appGoneAt, s.ID)
+	d.mu.Unlock()
+}
+
+// cleanupRemovedRunning 清掉 reload 已删除、进程现已退出的
+// 服务残留登记：删除时进程还在跑而保留的 procs/desired/
+// phase 等，进程死后不清的话重建同 ID 会继承旧登记、state
+// 里也一直留着。进程还在跑的继续保留（重建同 ID 不重复
+// 拉起）；同 ID 已重建进配置的只删待清理记录、不动登记。
+func (d *Daemon) cleanupRemovedRunning() {
+	d.mu.Lock()
+	if len(d.removedSvc) == 0 {
+		d.mu.Unlock()
+		return
+	}
+	removed := make(map[string]Service, len(d.removedSvc))
+	for id, svc := range d.removedSvc {
+		removed[id] = svc
+	}
+	d.mu.Unlock()
+	changed := false
+	for id, svc := range removed {
+		if _, found := d.svcByID(id); found {
+			d.mu.Lock()
+			delete(d.removedSvc, id)
+			d.mu.Unlock()
+			continue
+		}
+		d.invalidatePidsNeg(id)
+		if len(d.pidsOf(svc)) > 0 {
+			continue
+		}
+		d.mu.Lock()
+		delete(d.removedSvc, id)
+		delete(d.desired, id)
+		delete(d.rst, id)
+		delete(d.procs, id)
+		delete(d.discovered, id)
+		delete(d.exits, id)
+		delete(d.alerts, id)
+		delete(d.portOwn, id)
+		delete(d.children, id)
+		delete(d.bootDone, id)
+		delete(d.booting, id)
+		delete(d.pidsNeg, id)
+		d.forgetServiceFeatureStateLocked(id)
+		d.mu.Unlock()
+		changed = true
+	}
+	if changed {
+		d.saveState()
+	}
+}
+
 func (d *Daemon) superviseOnce() time.Time {
+	d.cleanupRemovedRunning()
 	cfg := d.snapshot()
 	// 组展开一轮只算一次（2.1.33）：各服务的 pidsOf 共用这份缓存，
 	// 与 report() 的 O-1 同款；死子进程服务每轮省一次全组扫描。
 	groups := groupCache{}
+	// 包名扫描一轮只扫一次：只收集本轮真要观察/守护的应用
+	// 服务（及它们依赖的应用服务），闲置应用服务不扫 /proc。
+	var appPkgs []string
+	d.mu.Lock()
 	for _, s := range cfg.Services {
-		if s.Kind == "app" && !s.Restart {
+		if s.Hidden || d.booting[s.ID] || (d.coldStart && s.Auto && !d.bootDone[s.ID]) {
 			continue
 		}
+		want := d.desired[s.ID]
+		phase := svcPhase("")
+		if d.feat != nil {
+			phase = d.feat.phase[s.ID]
+		}
+		observe := want || phase == phaseStarted || phase == phaseWaiting || phase == phaseSuppressed || s.hasConditions()
+		if s.Kind == "app" && (observe || (s.Restart && want)) {
+			if pkg := appPkgOf(s); pkg != "" {
+				appPkgs = append(appPkgs, pkg)
+			}
+		}
+		if want && s.Restart && s.DependsOn != "" {
+			if dep := cfg.service(s.DependsOn); dep != nil && dep.Kind == "app" {
+				if pkg := appPkgOf(*dep); pkg != "" {
+					appPkgs = append(appPkgs, pkg)
+				}
+			}
+		}
+	}
+	d.mu.Unlock()
+	appFound := scanAppPackages(appPkgs)
+	topFn := lazyTopLookup()
+	for _, s := range cfg.Services {
 		d.mu.Lock()
 		want := d.desired[s.ID]
 		// 冷启动期间只跳过“接管旧进程”的恢复：bootSequence 已处理过的
@@ -1085,6 +1764,10 @@ func (d *Daemon) superviseOnce() time.Time {
 		// 置位、markBootDone 清掉，覆盖 bootSequence 延迟门、
 		// addedAuto（配置导入后拉起，coldStart 早已解除）与后台重试。
 		booting := d.booting[s.ID]
+		phase := svcPhase("")
+		if d.feat != nil {
+			phase = d.feat.phase[s.ID]
+		}
 		d.mu.Unlock()
 		if cold && s.Auto && !booted {
 			continue
@@ -1092,13 +1775,54 @@ func (d *Daemon) superviseOnce() time.Time {
 		if booting {
 			continue
 		}
+		if s.Hidden {
+			// 隐藏服务不监督（与 featureTick/boot/startAll
+			// 同口径）：desired 保留，恢复显示后继续监督。
+			continue
+		}
+		if s.Kind == "app" {
+			observe := want || phase == phaseStarted || phase == phaseWaiting || phase == phaseSuppressed || s.hasConditions()
+			if !observe && !(s.Restart && want) {
+				continue // 闲置应用服务不扫进程
+			}
+			// 应用服务没开崩溃守护也要观察进程存活变化记来源
+			// 日志（1.0.195），但绝不拉起：观察完直接下一项，
+			// 不进 gateBlocked/tryRestart，划卡杀掉不复活。
+			pids := d.pidsOfWithApp(s, groups, appFound)
+			if observe {
+				d.observeAppProcess(s, pids)
+				d.maybeSuppressAppTop(s, pids, topFn)
+			}
+			if !s.Restart {
+				continue
+			}
+			if !want {
+				continue
+			}
+			if len(pids) > 0 {
+				if d.noteStable(s) {
+					d.saveState()
+				}
+				continue
+			}
+			if ok, reason := d.startGateWithApp(s, appFound); !ok {
+				d.gateBlocked(s, reason)
+				continue
+			}
+			d.tryRestart(s)
+			continue
+		}
 		if !want {
 			continue
 		}
-		if len(d.pidsOf(s, groups)) > 0 {
+		if len(d.pidsOfWithApp(s, groups, appFound)) > 0 {
 			if d.noteStable(s) {
 				d.saveState()
 			}
+			continue
+		}
+		if ok, reason := d.startGateWithApp(s, appFound); !ok {
+			d.gateBlocked(s, reason)
 			continue
 		}
 		d.tryRestart(s)
@@ -1121,6 +1845,18 @@ func (d *Daemon) adoptApps() {
 	cfg := d.snapshot()
 	for _, s := range cfg.Services {
 		if (s.Kind == "app") && s.Auto && s.Restart && len(d.pidsOf(s)) > 0 {
+			if ok, _ := d.startGate(s); !ok {
+				// 条件未满足不接管为期望运行：记本轮已启动，
+				// 交 featureTick 自动停，不被监督复活。手动停
+				// 抑制不覆盖（与 adoptRunningAtStartup 同口径）。
+				f := d.features()
+				d.mu.Lock()
+				if f.phase[s.ID] != phaseSuppressed {
+					f.phase[s.ID] = phaseStarted
+				}
+				d.mu.Unlock()
+				continue
+			}
 			d.mu.Lock()
 			if _, known := d.desired[s.ID]; !known {
 				d.desired[s.ID] = true
@@ -1164,18 +1900,16 @@ func (d *Daemon) checkInterval() time.Duration {
 	return d.cfg.checkEvery()
 }
 
-func (d *Daemon) supervisionInterval() time.Duration { return d.checkInterval() }
-
 func (d *Daemon) nextSupervision(retry time.Time) time.Time {
 	now := time.Now()
-	next := now.Add(d.supervisionInterval())
+	next := now.Add(d.checkInterval())
 	if !retry.IsZero() && retry.Before(next) {
 		next = retry
 	}
 	d.mu.Lock()
 	for id, ri := range d.rst {
 		service := d.cfg.service(id)
-		if service == nil || !service.Restart || !d.desired[id] || ri.Starting {
+		if service == nil || service.Hidden || !service.Restart || !d.desired[id] || ri.Starting {
 			continue
 		}
 		pi, tracked := d.procs[id]
@@ -1224,7 +1958,8 @@ func (d *Daemon) tryRestart(s Service) {
 	defer d.saveState()
 	d.mu.Lock()
 	current := d.cfg.service(s.ID)
-	if current == nil || !d.desired[s.ID] || current.Hidden || !current.Restart {
+	if current == nil || !d.desired[s.ID] || current.Hidden || !current.Restart ||
+		d.feat != nil && d.feat.phase[s.ID] == phaseSuppressed {
 		d.mu.Unlock()
 		return
 	}
@@ -1248,7 +1983,7 @@ func (d *Daemon) tryRestart(s Service) {
 		ri.Pending = false
 		d.mu.Unlock()
 		d.recordGaveUp(s)
-		d.svcLog(s, "%s 已达连续重启上限 %d，等待手动处理", s.Name, s.maxRestarts())
+		d.svcLog(s, "%s 重启失败：已达上限 %d 次", s.Name, s.maxRestarts())
 		return
 	}
 	ri.Pending = false
@@ -1266,7 +2001,7 @@ func (d *Daemon) tryRestart(s Service) {
 	ri.LastLaunch = time.Now()
 	ri.Starting = true
 	d.mu.Unlock()
-	d.svcLog(s, "%s 意外退出，第 %d 次尝试重启（%s 后）", s.Name, n, delay)
+	// 重启尝试不记日志，成功/失败才记结果行。
 	// 每轮崩溃只发一次通知（n==1）：后续重试不再重复发，拉起来或
 	// 放弃时用同一个 tag 更新这条通知，不会刷屏。
 	if n == 1 {
@@ -1342,6 +2077,7 @@ func (d *Daemon) tryRestart(s Service) {
 		d.mu.Lock()
 		latest := d.cfg.service(s.ID)
 		allowed := latest != nil && !latest.Hidden && latest.Restart && d.desired[s.ID] && d.rst[s.ID] == ri &&
+			!(d.feat != nil && d.feat.phase[s.ID] == phaseSuppressed) &&
 			(d.ctx == nil || d.ctx.Err() == nil)
 		if !allowed {
 			if d.rst[s.ID] == ri {
@@ -1384,9 +2120,21 @@ func (d *Daemon) tryRestart(s Service) {
 		delete(d.procs, s.ID)
 		d.mu.Unlock()
 		d.opMu.Unlock()
+		// 退避期间门控可能关上（依赖死了/条件不满足）：不拉起，
+		// 记等门，门开后由 featureTick 拉。重启预算已计这一次。
+		if ok, reason := d.startGate(*latest); !ok {
+			d.gateBlocked(*latest, reason)
+			d.mu.Lock()
+			if d.rst[s.ID] == ri {
+				ri.Starting = false
+				ri.Pending = false
+			}
+			d.mu.Unlock()
+			return
+		}
 		if msg, err := d.startSvc(s.ID, false); err != nil {
 			// A8-P2-4：重启失败是守护进程诊断，不走 svcLog 门控。
-			d.lg.Printf("%s 重启失败: %v", s.Name, err)
+			d.lg.Printf("%s 启动失败: %v", s.Name, err)
 			// 疑似守护化（直系子进程退了、同组还有活进程）：再拉只会
 			// 多留副本，直接放弃，不进下一轮退避。
 			if strings.Contains(err.Error(), "疑似已守护化") {
@@ -1400,7 +2148,7 @@ func (d *Daemon) tryRestart(s Service) {
 				d.recordGaveUp(s)
 			}
 		} else {
-			d.svcLog(s, "%s 重启成功: %s", s.Name, msg)
+			d.svcLog(s, "%s", msg)
 			d.clearGaveUp(s.ID)
 			// 用同一个 tag 更新那条“服务异常”通知，变成“已恢复”。
 			d.notifySvcRecovered(s)
@@ -1413,6 +2161,46 @@ func (d *Daemon) tryRestart(s Service) {
 		d.mu.Unlock()
 		d.kick()
 	}()
+}
+
+// topoOrderIDs 按依赖拓扑排序：被依赖的排前面（A 依赖 B、B 依赖 C
+// 时顺序 C、B、A）。依赖不在集合里（非自启/已删）不影响排序，
+// 门控仍会等它就绪。环已被保存校验与 sanitize 拦掉，这里再兜底
+// 防死循环：排不完的按原序补在后面。
+func (d *Daemon) topoOrderIDs(ids []string) []string {
+	cfg := d.snapshot()
+	inSet := map[string]bool{}
+	for _, id := range ids {
+		inSet[id] = true
+	}
+	var out []string
+	done := map[string]bool{}
+	for len(out) < len(ids) {
+		progressed := false
+		for _, id := range ids {
+			if done[id] {
+				continue
+			}
+			dep := ""
+			if s := cfg.service(id); s != nil {
+				dep = s.DependsOn
+			}
+			if dep == "" || !inSet[dep] || done[dep] {
+				out = append(out, id)
+				done[id] = true
+				progressed = true
+			}
+		}
+		if !progressed {
+			for _, id := range ids {
+				if !done[id] {
+					out = append(out, id)
+					done[id] = true
+				}
+			}
+		}
+	}
+	return out
 }
 
 func (d *Daemon) orderIDs(onlyAuto bool) []string {
@@ -1439,10 +2227,19 @@ func (d *Daemon) startAll() string {
 		wg.Add(1)
 		go func(i int, id string) {
 			defer wg.Done()
+			if sv, found := d.svcByID(id); found {
+				d.noteManualStart(id)
+				if reason := d.manualStartGate(sv); reason != "" && reason != manualAlreadyRunning {
+					out[i] = sv.Name + " " + reason + "，就绪后自动启动"
+					return
+				}
+			}
 			msg, err := d.startSvc(id, true)
 			if err != nil {
 				msg = "失败: " + err.Error()
 			}
+			// 成功后不再补 noteManualStart：它会清掉 startSvc
+			// 刚记的 phase=started，防外杀复活的标记就没了。
 			out[i] = msg
 		}(i, id)
 	}
@@ -1461,6 +2258,10 @@ func (d *Daemon) stopAll() string {
 		wg.Add(1)
 		go func(i int, id string) {
 			defer wg.Done()
+			// 先记手动停再停：stopSvc 等待期间条件翻转的
+			// featureTick 不看 desired、看 phase，
+			// 停完才记抑制会留一个把刚停的服务又拉起的窗口。
+			d.noteManualStop(id)
 			msg, err := d.stopSvc(id)
 			if err != nil {
 				msg = "失败: " + err.Error()
@@ -1470,12 +2271,6 @@ func (d *Daemon) stopAll() string {
 	}
 	wg.Wait()
 	return strings.Join(out, "\n")
-}
-
-func (d *Daemon) bootLog(format string, a ...any) {
-	line := fmt.Sprintf(format, a...)
-	d.lg.Print(line)
-	d.writeBootLog(line)
 }
 
 // bootLogSvc：开机流程里带服务名的行（A8-P2-5）。boot.log 照写；
@@ -1509,8 +2304,7 @@ func (d *Daemon) writeBootLog(line string) {
 // gate opens: a 600s delay on service 0 no longer blocks service 1 (delay
 // 0) behind it. Order is only a list-order hint, not a dependency chain.
 func (d *Daemon) bootSequence() {
-	d.bootLog("按添加顺序启动已启用自启的服务")
-	ids := d.orderIDs(true)
+	ids := d.topoOrderIDs(d.orderIDs(true))
 	gates := make([]chan struct{}, len(ids))
 	for i, id := range ids {
 		gate := make(chan struct{})
@@ -1526,9 +2320,6 @@ func (d *Daemon) bootSequence() {
 			done = d.ctx.Done()
 		}
 		if delay > 0 {
-			if sv, found := d.svcByID(id); found {
-				d.bootLogSvc(sv.ID, "%s 按设置先等待 %d 秒再启动", sv.Name, delay)
-			}
 			go func() {
 				select {
 				case <-time.After(time.Duration(delay) * time.Second):
@@ -1561,7 +2352,6 @@ func (d *Daemon) bootSequence() {
 	d.mu.Lock()
 	d.coldStart = false
 	d.mu.Unlock()
-	d.bootLog("开机启动流程结束")
 }
 
 // bootStartWithRetry 在开机序列里拉起一个自启服务：第 1 次同步做，
@@ -1605,12 +2395,35 @@ func (d *Daemon) bootStartWithRetry(id string) {
 		d.markBootDone(id)
 		return
 	}
+	// 排队期间服务已被删：不记 desired/booting 残留，也不重试。
+	if _, found := d.svcByID(id); !found {
+		d.markBootDone(id)
+		return
+	}
 	// 自启服务本来就该跑：先把运行意图记下来，再以“非用户操作”拉起，
 	// 失败时不再把 desired 清掉。正在拉起的标记（booting）与
 	// markBootDone 对称：监督器在拉起/后台重试期间跳过这个服务，
 	// 免得 desired 已记、进程还没登记的窗口里把它当崩溃排重启
 	// （1.0.159：配置导入后 addedAuto 拉起时 coldStart 早已解除，
 	// 冷启动门拦不住，监督与拉起会抢跑、撞端口守卫）。
+	// 守护进程重启（非冷启动）重跑开机序列时，被外杀且没开
+	// 崩溃守护、或手动停抑制中的自启服务不复活：打开 App
+	// 触发守护进程升级重启绝不拉起它们（1.0.191 真机）。
+	// 冷启动是新一轮开机周期，照常自启。
+	if sv, found := d.svcByID(id); found && len(d.pidsOf(sv)) == 0 {
+		d.mu.Lock()
+		cold := d.coldStart
+		suppressed := d.feat != nil && d.feat.phase[id] == phaseSuppressed
+		started := d.feat != nil && d.feat.phase[id] == phaseStarted
+		d.mu.Unlock()
+		// suppressed 无条件挡：冷启动不恢复 phase，抑制只可能
+		// 是本次开机内用户手动停的（开机延迟期间按了停止），
+		// 不能被开机序列又拉起来。
+		if suppressed || !cold && started && !sv.Restart {
+			d.markBootDone(id)
+			return
+		}
+	}
 	d.mu.Lock()
 	if d.booting == nil {
 		d.booting = map[string]bool{}
@@ -1618,13 +2431,23 @@ func (d *Daemon) bootStartWithRetry(id string) {
 	d.booting[id] = true
 	d.mu.Unlock()
 	d.markDesired(id, true)
+	if sv, found := d.svcByID(id); found {
+		if ok, reason := d.startGate(sv); !ok {
+			d.gateBlocked(sv, reason)
+			d.bootLogSvc(id, "%s %s", sv.Name, reason)
+			d.markBootDone(id)
+			return
+		}
+	}
 	msg, err := d.bootStartOnce(id)
 	if err == nil {
-		d.bootLogSvc(id, "%s", msg)
+		if !strings.Contains(msg, "等待") {
+			d.bootLogSvc(id, "%s", msg)
+		}
 		d.markBootDone(id)
 		return
 	}
-	d.bootLogSvc(id, "%s 第 1 次启动失败: %v", id, err)
+	d.bootLogSvc(id, "%s 启动失败: %v", id, err)
 	// 退出已开始时不再排第 2、3 次重试：开机序列已标记该服务处理过，
 	// 免得 waitInFlightOps 永远等不到收敛。
 	if !d.opsAdd() {
@@ -1676,11 +2499,20 @@ func (d *Daemon) bootRetryInBackground(id string) {
 		case <-done:
 			return
 		}
-		msg, err := d.bootStartOnce(id)
-		if err == nil {
-			d.bootLogSvc(id, "%s", msg)
+		d.mu.Lock()
+		suppressed := d.feat != nil && d.feat.phase[id] == phaseSuppressed
+		want := d.desired[id]
+		d.mu.Unlock()
+		if suppressed || !want {
 			return
 		}
-		d.bootLogSvc(id, "%s 第 %d 次启动失败: %v", id, i, err)
+		msg, err := d.bootStartOnce(id)
+		if err == nil {
+			if !strings.Contains(msg, "等待") {
+				d.bootLogSvc(id, "%s", msg)
+			}
+			return
+		}
+		d.bootLogSvc(id, "%s 启动失败: %v", id, err)
 	}
 }

@@ -417,7 +417,56 @@ func (d *Daemon) cmdSetLogCleanup(r Request) Response {
 // 以“配置与目录布局不一致”挡住（2026-12-04 的恢复事故：用户
 // 的老配置缺这两个字段；我给他补的文件里写的是 /tmp 的旧值，
 // 直接导入 DE Root 同样会被挡住，所以缺失与陈旧一并改写）。
+// validateImportedConfig 在写盘前校验导入配置：重复/非法 ID、
+// 不认识的服务类型、解析不了的任务触发、坏掉的依赖关系与
+// 新功能字段。旧写法只验 JSON 结构就先写盘再 reload，坏配置
+// 落盘后 reload 失败、下次守护进程启动也跟着失败。
+func validateImportedConfig(c Config) error {
+	seen := map[string]bool{}
+	for _, s := range c.Services {
+		if !validID(s.ID) {
+			return fmt.Errorf("导入的配置里服务标识 %q 不合法", s.ID)
+		}
+		if seen[s.ID] {
+			return fmt.Errorf("导入的配置里服务标识 %s 重复", s.ID)
+		}
+		seen[s.ID] = true
+		switch s.Kind {
+		case "", "program", "script", "app":
+		default:
+			return fmt.Errorf("导入的配置里服务 %s 的类型 %q 不认识", s.ID, s.Kind)
+		}
+		// 复用 svc.add 字段校验（不验本机存在性）：坏字段
+		// 在写盘前拒绝，不靠 reload 钳制兜底。
+		if err := validateServiceFieldValues(s); err != nil {
+			return fmt.Errorf("导入的配置里服务 %s：%w", s.ID, err)
+		}
+	}
+	seen = map[string]bool{}
+	for _, t := range c.Tasks {
+		if !validID(t.ID) {
+			return fmt.Errorf("导入的配置里任务标识 %q 不合法", t.ID)
+		}
+		if seen[t.ID] {
+			return fmt.Errorf("导入的配置里任务标识 %s 重复", t.ID)
+		}
+		seen[t.ID] = true
+		// 复用 task.add 字段校验：TimeoutSec 超限在此拒绝，
+		// 不进 reload 被钳成不限时。
+		if _, err := validateTaskFieldValues(t, true); err != nil {
+			return fmt.Errorf("导入的配置里任务 %s：%w", t.ID, err)
+		}
+	}
+	if err := validateDependsOn(c); err != nil {
+		return fmt.Errorf("导入的配置里依赖关系不对：%w", err)
+	}
+	return nil
+}
+
 func (d *Daemon) importConfig(cfg []byte) error {
+	if len(cfg) > store.MaxJSONBytes {
+		return fmt.Errorf("这个配置文件太大了（超过 %d MB）", store.MaxJSONBytes>>20)
+	}
 	var c Config
 	if err := json.Unmarshal(cfg, &c); err != nil {
 		return fmt.Errorf("这个文件不是合法的配置文件（不是合法 JSON 或结构不对）: %w", err)
@@ -428,6 +477,9 @@ func (d *Daemon) importConfig(cfg []byte) error {
 	}
 	if m == nil {
 		return fmt.Errorf("这个文件不是合法的配置文件：不是 JSON 对象")
+	}
+	if err := validateImportedConfig(c); err != nil {
+		return err
 	}
 	// 归一化：布局与目录一律改写成本 Root 定位文件里的值（与
 	// readConfigAtPaths 的校验口径一致：配置里的 storage_layout
@@ -454,13 +506,21 @@ func (d *Daemon) importConfig(cfg []byte) error {
 	if err != nil {
 		return err
 	}
+	// 先留旧配置字节：reload 失败时回滚，坏配置不落盘过夜
+	// （reload 的失败都发生在换内存配置之前，回滚文件即可）。
+	oldData, oldErr := os.ReadFile(cfgPath)
 	if err := store.WriteBytes(cfgPath, data); err != nil {
 		return err
 	}
 	if err := d.reloadConfigFromDisk(); err != nil {
-		return fmt.Errorf("已写回导入的配置，但重载配置失败: %w", err)
+		if oldErr == nil {
+			_ = store.WriteBytes(cfgPath, oldData)
+		} else {
+			_ = os.Remove(cfgPath)
+		}
+		return fmt.Errorf("导入的配置重载失败，已恢复原配置: %w", err)
 	}
-	d.kick()
+	d.condKick()
 	return nil
 }
 

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 统一实底弹窗（1.0.183）：纯白/深灰实底、无描边、无渐变，
+     glass_card_fill 浅色 #ffffff、深色 #1f1f22。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/glass_card_fill" />
+    <corners android:radius="20dp" />
+</shape>

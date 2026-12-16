@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 下拉框选中项（自家版，替代系统 simple_spinner_item）：
+     字号与表单输入框同档（16sp），颜色跟随主题，不吃系统默认字号。 -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:gravity="center_vertical"
+    android:singleLine="true"
+    android:ellipsize="end"
+    android:paddingStart="4dp"
+    android:paddingEnd="4dp"
+    android:textSize="16sp"
+    android:textColor="@color/text_primary" />

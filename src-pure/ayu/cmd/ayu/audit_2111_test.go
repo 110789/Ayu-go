@@ -426,8 +426,8 @@ func TestRunStopCmdLogsOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "停止命令退出异常") {
-		t.Fatalf("停止命令失败时应记退出异常: %q", string(b))
+	if !strings.Contains(string(b), "停止命令失败") {
+		t.Fatalf("停止命令失败时应记失败原因: %q", string(b))
 	}
 	if !strings.Contains(string(b), "stop-output-marker") {
 		t.Fatalf("停止命令失败时日志里应有它的输出: %q", string(b))
@@ -442,7 +442,7 @@ func TestRunStopCmdLogsOutput(t *testing.T) {
 	if strings.Contains(string(b), "stop-output-marker-off") {
 		t.Fatalf("没勾选保存运行日志时不应记停止命令输出: %q", string(b))
 	}
-	if strings.Contains(string(b), "停止命令退出异常 Y") {
-		t.Fatalf("没勾选保存运行日志时不应记停止命令退出异常: %q", string(b))
+	if strings.Contains(string(b), "停止命令失败") && strings.Contains(string(b), " Y ") {
+		t.Fatalf("没勾选保存运行日志时不应记停止命令失败: %q", string(b))
 	}
 }

@@ -18,6 +18,7 @@ import android.widget.Toast;
 public class InstallReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (context == null || intent == null) return;
         int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1);
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
@@ -66,7 +67,11 @@ public class InstallReceiver extends BroadcastReceiver {
             if (target == null || target.versionName == null) return false;
             android.content.pm.PackageInfo installed =
                     context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
-            return installed != null && target.versionName.equals(installed.versionName);
+            // 版本名 + 版本号都一致才算装上了：只比版本名时，
+            // 同名不同号的重装失败会被误报成成功。
+            return installed != null
+                    && target.versionName.equals(installed.versionName)
+                    && target.versionCode == installed.versionCode;
         } catch (Exception e) {
             return false;
         }

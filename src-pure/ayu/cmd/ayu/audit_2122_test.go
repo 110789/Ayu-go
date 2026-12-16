@@ -127,6 +127,11 @@ func TestLocatorMissingRestoresFromBackup(t *testing.T) {
 // waitInFlightOps 必须等到标志立起前已在途的操作完成才返回。
 func TestQuitRejectsNewOpsAndWaitsInFlight(t *testing.T) {
 	d := newTestDaemon(t)
+	// 1.0.191：bootStartWithRetry 先查服务存在（删了的服务不记
+	// desired/booting），测试服务要先登记进配置。
+	d.mu.Lock()
+	d.cfg.Services = append(d.cfg.Services, Service{ID: "booty", Name: "Booty", Kind: "program", Exe: "/bin/true"})
+	d.mu.Unlock()
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
@@ -181,7 +186,7 @@ func TestQuitRejectsNewOpsAndWaitsInFlight(t *testing.T) {
 }
 
 // A-P2-1/A-P2-2：clampConfigRanges 覆盖新增字段——端口 0-65535、
-// 任务超时 0-86400，超限记日志按默认（0）处理。
+// 任务超时超上限钳到 86400（不钳成 0=不限时）、负数按默认 1800。
 func TestClampConfigRangesCoversPortAndTimeout(t *testing.T) {
 	d := newTestDaemon(t)
 	c := Config{
@@ -193,8 +198,8 @@ func TestClampConfigRangesCoversPortAndTimeout(t *testing.T) {
 	if c.Services[0].Port != 0 || c.Services[1].Port != 0 || c.Services[2].Port != 8080 {
 		t.Fatalf("端口应钳制到 0-65535: %+v", c.Services)
 	}
-	if c.Tasks[0].TimeoutSec != 0 || c.Tasks[1].TimeoutSec != 0 || c.Tasks[2].TimeoutSec != 60 {
-		t.Fatalf("超时应钳制到 0-86400: %+v", c.Tasks)
+	if c.Tasks[0].TimeoutSec != 86400 || c.Tasks[1].TimeoutSec != 1800 || c.Tasks[2].TimeoutSec != 60 {
+		t.Fatalf("超时超限不应钳成不限时: %+v", c.Tasks)
 	}
 }
 
@@ -229,8 +234,8 @@ func TestReloadClampsOutOfRange(t *testing.T) {
 	if snap.Services[0].Port != 0 {
 		t.Fatalf("reload 后端口应钳制为 0，得到 %d", snap.Services[0].Port)
 	}
-	if snap.Tasks[0].TimeoutSec != 0 {
-		t.Fatalf("reload 后超时应钳制为 0，得到 %d", snap.Tasks[0].TimeoutSec)
+	if snap.Tasks[0].TimeoutSec != 86400 {
+		t.Fatalf("reload 后超时应钳制为 86400（不钳成不限时），得到 %d", snap.Tasks[0].TimeoutSec)
 	}
 }
 
@@ -254,8 +259,8 @@ func TestLegacyImportClampsOutOfRange(t *testing.T) {
 		t.Fatalf("导入的端口 70000 应钳制为 0: %+v", s)
 	}
 	tk := d.snapshotTask("bigjob")
-	if tk == nil || tk.TimeoutSec != 0 {
-		t.Fatalf("导入的超时 99999 应钳制为 0: %+v", tk)
+	if tk == nil || tk.TimeoutSec != 86400 {
+		t.Fatalf("导入的超时 99999 应钳制为 86400（不钳成不限时）: %+v", tk)
 	}
 }
 
@@ -642,9 +647,9 @@ func TestUnfinishedTaskKeepsRcMinusOne(t *testing.T) {
 	}
 }
 
-// 确认守护进程版本已升到 2.1.46（1.0.159，监督与开机启动竞态修复）。
+// 确认守护进程版本已升到 2.1.65（1.0.205）。
 func TestDaemonVersion2145(t *testing.T) {
-	if version != "2.1.46" {
-		t.Fatalf("守护进程版本应为 2.1.46，得到 %s", version)
+	if version != "2.1.65" {
+		t.Fatalf("守护进程版本应为 2.1.65，得到 %s", version)
 	}
 }

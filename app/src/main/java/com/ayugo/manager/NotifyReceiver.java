@@ -7,7 +7,6 @@ import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.os.Build;
 import android.util.Log;
 
 import java.util.ArrayList;
@@ -94,16 +93,13 @@ public class NotifyReceiver extends BroadcastReceiver {
         final String finalBody = body;
         new Thread(() -> {
             try {
-                List<String> expected = readStoredTokens(appCtx);
-                if (expected.isEmpty()) {
-                    Log.w(TAG, "丢弃通知：读不到存着的 token");
-                    return;
-                }
-                if (!expected.contains(token)) {
-                    Log.w(TAG, "丢弃通知：token 对不上");
+                if (!tokenMatches(appCtx, token)) {
+                    Log.w(TAG, "丢弃通知：token 对不上或读不到存着的 token");
                     return;
                 }
                 postNotification(appCtx, tag, title, finalBody);
+            } catch (Throwable e) {
+                Log.w(TAG, "发通知失败", e);
             } finally {
                 pending.finish();
             }
@@ -118,7 +114,8 @@ public class NotifyReceiver extends BroadcastReceiver {
         // 弹横幅、更容易被看见。
         // A7-P2-17：渠道只在不存在时创建，旧渠道只删一次——之前每条通知
         // 都删旧渠道 + 重建渠道，纯浪费两次系统调用。
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        // minSdk 26 = Android 8，渠道 API 恒可用，不再判版本。
+        {
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "服务提醒", NotificationManager.IMPORTANCE_HIGH);
                 ch.setDescription("服务异常、恢复与定时任务失败的提醒");
@@ -174,15 +171,37 @@ public class NotifyReceiver extends BroadcastReceiver {
      * token 一行。返回全部已知 token；多实例各有自己的 token，
      * 广播的 token 对上其中任何一个即接受。读不到返回空列表，
      * 调用方丢掉这条广播。 */
-    private static List<String> readStoredTokens(Context context) {
+    /** token 是否对得上任一已知 token。先查固定/偏好目录（绝大多数
+     *  通知都命中这里，一次 su cat 就够）；对不上再跑 ps 反查正在跑的
+     *  守护进程目录（多实例/自定义目录兜底）——原来每条通知都先跑一遍
+     *  ps 全表再 cat，纯浪费。比较用 MessageDigest.isEqual 做定长
+     *  时间比较，不用 String.equals 逐字短路。 */
+    private static boolean tokenMatches(Context context, String token) {
         List<String> roots = new ArrayList<>();
         roots.add(DaemonManager.FIXED_ROOT);
         String saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("root_dir", "");
-        if (!saved.isEmpty() && !roots.contains(saved)) roots.add(saved);
+        if (saved != null && !saved.isEmpty() && !roots.contains(saved)) roots.add(saved);
+        if (anyTokenMatches(readTokensFromRoots(roots), token)) return true;
+        List<String> extra = new ArrayList<>();
         for (DaemonManager.DaemonProc d : DaemonManager.findAllDaemonProcs()) {
             String r = (d.root != null && !d.root.isEmpty()) ? d.root : DaemonManager.resolveDaemonRoot(d);
-            if (r != null && !r.isEmpty() && !roots.contains(r)) roots.add(r);
+            if (r != null && !r.isEmpty() && !roots.contains(r) && !extra.contains(r)) extra.add(r);
         }
+        return !extra.isEmpty() && anyTokenMatches(readTokensFromRoots(extra), token);
+    }
+
+    private static boolean anyTokenMatches(List<String> expected, String token) {
+        byte[] given = token.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        boolean ok = false;
+        for (String e : expected) {
+            // 不短路：全部比完再返回，避免比较耗时泄露命中位置。
+            ok |= java.security.MessageDigest.isEqual(
+                    e.getBytes(java.nio.charset.StandardCharsets.UTF_8), given);
+        }
+        return ok;
+    }
+
+    private static List<String> readTokensFromRoots(List<String> roots) {
         List<String> paths = new ArrayList<>();
         for (String root : roots) paths.add(root + "/运行状态/" + TOKEN_FILE);
         StringBuilder cmd = new StringBuilder();
@@ -196,11 +215,10 @@ public class NotifyReceiver extends BroadcastReceiver {
         if (out == null) return tokens;
         // A6-P2-2：按行扫，只取符合 32 位小写十六进制的那一行当 token
         // （与 Go 的 validNotifyToken 同一规则）——cat 输出里混进 su
-        // 的一行警告/横幅（stderr 已合并进 stdout）也不怕；取不到
-        // 就没有 token，调用方丢掉这条广播。
+        // 的一行警告/横幅（stderr 已合并进 stdout）也不怕。
         for (String line : out.split("\n")) {
-            String t = line.trim();
-            if (isNotifyToken(t) && !tokens.contains(t)) tokens.add(t);
+            String tk = line.trim();
+            if (isNotifyToken(tk) && !tokens.contains(tk)) tokens.add(tk);
         }
         return tokens;
     }

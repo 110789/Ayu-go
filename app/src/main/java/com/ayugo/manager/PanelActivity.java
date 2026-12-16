@@ -40,6 +40,7 @@ public class PanelActivity extends Activity {
     // shouldOverrideUrlLoading 用它判同站：同站留 WebView 内，非面板
     // origin 的 http(s) 链接走外部浏览器。
     private String panelUrl = "";
+    private Uri panelUri; // panelUrl 解析一次缓存，链接点击不再每次 Uri.parse
     // 1.0.88：当前视频全屏的自定义视图（非空 = 正在全屏）与它的回调。
     private android.view.View customView;
     private android.webkit.WebChromeClient.CustomViewCallback customViewCallback;
@@ -54,16 +55,27 @@ public class PanelActivity extends Activity {
     public static String resolvePanelUrl(String url, int port) {
         String u = url == null ? "" : url.trim();
         if (u.isEmpty()) {
-            if (port > 0) return "http://127.0.0.1:" + port;
+            if (port > 0 && port <= 65535) return "http://127.0.0.1:" + port;
             return "";
         }
-        if (isAllDigits(u)) return "http://127.0.0.1:" + u;
+        if (isAllDigits(u)) return validPort(u) ? "http://127.0.0.1:" + u : "";
         // ":9090"（冒号+端口）→ http://127.0.0.1:9090（1.0.157：表单允许
         // 只填 :端口；不处理会落到下面拼成非法的 https://:9090）。
-        if (u.startsWith(":") && isAllDigits(u.substring(1))) return "http://127.0.0.1:" + u.substring(1);
+        if (u.startsWith(":") && isAllDigits(u.substring(1))) {
+            return validPort(u.substring(1)) ? "http://127.0.0.1:" + u.substring(1) : "";
+        }
         if (u.regionMatches(true, 0, "http://", 0, 7)
                 || u.regionMatches(true, 0, "https://", 0, 8)) return u;
         return (isLocalOrPrivateHost(u) ? "http://" : "https://") + u;
+    }
+
+    private static boolean validPort(String s) {
+        try {
+            int n = Integer.parseInt(s);
+            return n >= 1 && n <= 65535;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** 全是数字（非空）时返回 true。 */
@@ -145,6 +157,7 @@ public class PanelActivity extends Activity {
         String url = getIntent().getStringExtra("panel_url");
         if (url == null) url = "";
         panelUrl = url;
+        panelUri = url.isEmpty() ? null : Uri.parse(url);
 
         webView = findViewById(R.id.panel_webview);
         // 1.0.98：WebView 底色先垫面板底色（A6-P2-5：跟随深浅的颜色资源，
@@ -159,11 +172,22 @@ public class PanelActivity extends Activity {
             finish();
             return;
         }
+        // 面板只开 http(s)：file:/javascript: 等地址不进 WebView。
+        String lower = url.toLowerCase(java.util.Locale.ROOT);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            toast("面板地址要以 http:// 或 https:// 开头");
+            finish();
+            return;
+        }
         // 面板是 JS 写的（流量、代理组、连接都是前端渲染），不开 JS 和
         // DOM 存储跑不起来；同站链接留在本 WebView 里，非面板 origin 的
         // 链接走外部浏览器（见 shouldOverrideUrlLoading，A7-P2-16）。
         webView.getSettings().setJavaScriptEnabled(true);
         webView.getSettings().setDomStorageEnabled(true);
+        // 面板只开 http(s)：本地文件/content 访问一律关掉，
+        // 网页脚本摸不到 App 私有文件。
+        webView.getSettings().setAllowFileAccess(false);
+        webView.getSettings().setAllowContentAccess(false);
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -197,6 +221,11 @@ public class PanelActivity extends Activity {
                     toast("打不开这个链接：没有能处理它的浏览器");
                 }
                 return true;
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                loadFailed = false; // 新一轮加载重新允许报一次错
             }
 
             @Override
@@ -238,9 +267,13 @@ public class PanelActivity extends Activity {
             @Override
             public void onShowCustomView(android.view.View view,
                                          CustomViewCallback callback) {
+                if (view == null) {
+                    if (callback != null) callback.onCustomViewHidden();
+                    return;
+                }
                 if (customView != null) {
                     // 已在全屏，先让新请求自己收回去。
-                    callback.onCustomViewHidden();
+                    if (callback != null) callback.onCustomViewHidden();
                     return;
                 }
                 customView = view;
@@ -280,8 +313,8 @@ public class PanelActivity extends Activity {
      *  才算面板 origin；-1 的端口按 scheme 默认端口（http 80 / https 443）折算。
      *  链接没有 host（如相对链接，正常情况下 getUrl 已是绝对地址）按同站处理。 */
     private boolean isSameOrigin(Uri link) {
-        if (panelUrl == null || panelUrl.isEmpty()) return false;
-        Uri panel = Uri.parse(panelUrl);
+        if (panelUri == null) return false;
+        Uri panel = panelUri;
         if (panel.getScheme() == null || panel.getHost() == null || link.getHost() == null) return true;
         if (!panel.getScheme().equalsIgnoreCase(link.getScheme())) return false;
         if (!panel.getHost().equalsIgnoreCase(link.getHost())) return false;
@@ -303,25 +336,28 @@ public class PanelActivity extends Activity {
         int nightMask = getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK;
         if (nightMask == Configuration.UI_MODE_NIGHT_YES) return; // 深色：保持默认
-        getWindow().setStatusBarColor(0xFFF5F5F7);
-        getWindow().setNavigationBarColor(0xFFF5F5F7);
+        int barColor = getColor(R.color.panel_bg);
+        getWindow().setStatusBarColor(barColor);
+        getWindow().setNavigationBarColor(barColor);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 WindowInsetsController controller = getWindow().getInsetsController();
                 if (controller != null) {
-                    controller.setSystemBarsAppearance(
-                            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-                            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+                    // 状态栏与导航栏底色同为浅色，图标都要深色——
+                    // 原来只设了状态栏，导航栏图标在浅底上是白的看不清。
+                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    controller.setSystemBarsAppearance(mask, mask);
                     return;
                 }
             } catch (Exception e) {
                 // 取不到 controller：掉到底下的旧写法，绝不抛出去。
             }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            getWindow().getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
-        }
+        // minSdk 26，浅色状态栏/导航栏图标 API 恒可用。
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                        | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
     }
 
     /** 退出视频全屏（onHideCustomView / 返回键 / onDestroy 三处共用）：
@@ -385,6 +421,8 @@ public class PanelActivity extends Activity {
         // WebView 占内存，关页面时立即彻底销毁，别留着漏。
         if (webView != null) {
             webView.stopLoading();
+            webView.setWebViewClient(null);
+            webView.setWebChromeClient(null);
             webView.onPause();
             webView.pauseTimers();
             ViewGroup parent = (ViewGroup) webView.getParent();

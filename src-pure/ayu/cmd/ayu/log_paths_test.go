@@ -128,7 +128,7 @@ func TestLogsPersistReportAndManagerSwitch(t *testing.T) {
 	logsRPC(t, d, "logs.set", root)
 	logsRPC(t, d, "logs.service", s.ID, override)
 	d.lg.Print("manager-in-new-root")
-	d.bootLog("boot-in-new-root")
+	d.bootLogSvc("sample", "boot-in-new-root")
 	logsContain(t, filepath.Join(root, "开机", "daemon.log"), "manager-in-new-root")
 	logsContain(t, filepath.Join(root, "开机", "boot.log"), "boot-in-new-root")
 	s, _ = d.svcByID(s.ID)

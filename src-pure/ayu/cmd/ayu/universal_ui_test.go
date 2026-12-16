@@ -103,8 +103,9 @@ func TestUniversalServiceOrderUsesUserRegistrationOrder(t *testing.T) {
 func TestUserCanNameOrdinaryServiceCore(t *testing.T) {
 	d := newTestDaemon(t)
 	d.cfg.Services = []Service{{ID: "core", Kind: "program"}}
-	if got := d.resolveID("core"); got != "core" {
-		t.Fatalf("reserved service ID: %q", got)
+	// "core" 是普通服务 ID，没有保留别名：dispatch 直接按 ID 查。
+	if _, found := d.svcByID("core"); !found {
+		t.Fatal("core service not found by plain ID")
 	}
 	if r := d.cmdAuto("core", true); !r.OK {
 		t.Fatal(r.Msg)

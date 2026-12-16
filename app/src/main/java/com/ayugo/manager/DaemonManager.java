@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 public class DaemonManager {
 
     public static final String BIN_NAME = "Ayu-go";
-    public static final String VERSION = "2.1.46";
+    public static final String VERSION = "2.1.65";
     /** App 设备加密区根目录（DE 存储）：解锁前就能读，卸载时系统
      *  自动删。1.0.153 起默认管理目录与工作二进制都放这里，
      *  /data/local/tmp 里不再有 Ayu-go 自己的东西。开机脚本除外——
@@ -72,6 +72,23 @@ public class DaemonManager {
 
     /** 按给定的 su 参数表执行命令（runSu 的底层实现，供 -mm 调用）。 */
     private static String runSuRaw(String[] argv, int timeoutSec) {
+        return exec(argv, null, timeoutSec, 1048576);
+    }
+
+    /** su -c 执行命令，并把 input 写进子进程 stdin（写完即关）。
+     * 给 IPC 桥用：请求 JSON 不再拼进命令行——ps 看不到配置内容，
+     * 也不受命令行长度限制。Go 侧 runIpcBridge 无参数时即从 stdin 读。
+     * 输出上限 16MB（与 Go IPC 客户端读响应上限一致）：状态/配置导出
+     * 在服务很多时可超 1MB，截断会让 JSON 解析失败。 */
+    public static String runSuInput(String cmd, String input, int timeoutSec) {
+        if (cmd == null || input == null) return null;
+        return exec(new String[]{"su", "-c", cmd}, input, timeoutSec, 16 << 20);
+    }
+
+    /** 子进程执行底座（runSu/runSuInput 共用）：stderr 合并进 stdout、
+     * 读线程泵输出、写线程喂 stdin、超时 SIGKILL。input 为 null 时
+     * 不写 stdin。输出超过 capChars 截断并标记（继续泵，防管道堵死）。 */
+    private static String exec(String[] argv, String input, int timeoutSec, int capChars) {
         Process p = null;
         try {
             // stderr 合并到 stdout：只读 stdout 时 stderr 写满 64KB 管道会把子进程堵死。
@@ -89,9 +106,8 @@ public class DaemonManager {
                     boolean truncated = false;
                     while ((line = br.readLine()) != null) {
                         synchronized (sb) {
-                            // J-P2-8：输出无上限会吃光内存，超 1MB 截断并标记。
-                            if (sb.length() > 1048576) {
-                                if (!truncated) { sb.append("\n…（输出过长，已截断）"); truncated = true; }
+                            if (sb.length() > capChars) {
+                                if (!truncated) { sb.append("\n…输出过长，已截断"); truncated = true; }
                                 continue;
                             }
                             if (sb.length() > 0) sb.append("\n");
@@ -103,6 +119,20 @@ public class DaemonManager {
             });
             pump.setDaemon(true);
             pump.start();
+            Thread writer = null;
+            if (input != null) {
+                // 写 stdin 另起线程：请求大于 64KB 时主线程写会堵在管道上，
+                // 而桥要先读完 stdin 才回包——写线程和读线程互不堵。
+                writer = new Thread(() -> {
+                    try (OutputStream os = proc.getOutputStream()) {
+                        os.write(input.getBytes(StandardCharsets.UTF_8));
+                        os.flush();
+                    } catch (Exception ignored) {
+                    }
+                });
+                writer.setDaemon(true);
+                writer.start();
+            }
             boolean done = p.waitFor(timeoutSec, TimeUnit.SECONDS);
             if (!done) {
                 // J5-P2-8：只 destroy()（SIGTERM）杀 su，su 拉起的子命令会变孤儿
@@ -110,74 +140,17 @@ public class DaemonManager {
                 p.destroyForcibly();
                 try { p.waitFor(5, TimeUnit.SECONDS); } catch (Exception ignored) {}
                 try { pump.join(2000); } catch (Exception ignored) {}
+                if (writer != null) try { writer.join(2000); } catch (Exception ignored) {}
                 return null;
             }
             try { pump.join(5000); } catch (Exception ignored) {}
             synchronized (sb) {
                 return p.exitValue() == 0 ? sb.toString() : null;
             }
-        } catch (Exception e) {
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            if (p != null) p.destroyForcibly();
             return null;
-        }
-    }
-
-    /** su -c 执行命令，并把 input 写进子进程 stdin（写完即关）。
-     * 给 IPC 桥用：请求 JSON 不再拼进命令行——ps 看不到配置内容，
-     * 也不受命令行长度限制。Go 侧 runIpcBridge 无参数时即从 stdin 读。 */
-    public static String runSuInput(String cmd, String input, int timeoutSec) {
-        Process p = null;
-        try {
-            ProcessBuilder pb = new ProcessBuilder(new String[]{"su", "-c", cmd});
-            pb.redirectErrorStream(true);
-            p = pb.start();
-            final Process proc = p;
-            final StringBuilder sb = new StringBuilder();
-            Thread pump = new Thread(() -> {
-                try (BufferedReader br = new BufferedReader(
-                        new InputStreamReader(proc.getInputStream()))) {
-                    String line;
-                    boolean truncated = false;
-                    while ((line = br.readLine()) != null) {
-                        synchronized (sb) {
-                            // J-P2-8：输出无上限会吃光内存，超 1MB 截断并标记。
-                            if (sb.length() > 1048576) {
-                                if (!truncated) { sb.append("\n…（输出过长，已截断）"); truncated = true; }
-                                continue;
-                            }
-                            if (sb.length() > 0) sb.append("\n");
-                            sb.append(line);
-                        }
-                    }
-                } catch (Exception ignored) {
-                }
-            });
-            pump.setDaemon(true);
-            pump.start();
-            // 写 stdin 另起线程：请求大于 64KB 时主线程写会堵在管道上，
-            // 而桥要先读完 stdin 才回包——写线程和读线程互不堵。
-            Thread writer = new Thread(() -> {
-                try (OutputStream os = proc.getOutputStream()) {
-                    os.write(input.getBytes(StandardCharsets.UTF_8));
-                    os.flush();
-                } catch (Exception ignored) {
-                }
-            });
-            writer.setDaemon(true);
-            writer.start();
-            boolean done = p.waitFor(timeoutSec, TimeUnit.SECONDS);
-            if (!done) {
-                // J5-P2-8：同 runSuRaw，SIGKILL 并等退出；写 stdin 的线程也等一轮，
-                // 不然它可能还堵在往已死进程的管道里写。
-                p.destroyForcibly();
-                try { p.waitFor(5, TimeUnit.SECONDS); } catch (Exception ignored) {}
-                try { pump.join(2000); } catch (Exception ignored) {}
-                try { writer.join(2000); } catch (Exception ignored) {}
-                return null;
-            }
-            try { pump.join(5000); } catch (Exception ignored) {}
-            synchronized (sb) {
-                return p.exitValue() == 0 ? sb.toString() : null;
-            }
         } catch (Exception e) {
             return null;
         }
@@ -240,8 +213,11 @@ public class DaemonManager {
             byte[] buf = new byte[65536];
             int n;
             while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
-            StringBuilder sb = new StringBuilder();
-            for (byte v : md.digest()) sb.append(String.format("%02x", v));
+            char[] hex = "0123456789abcdef".toCharArray();
+            StringBuilder sb = new StringBuilder(64);
+            for (byte v : md.digest()) {
+                sb.append(hex[(v >> 4) & 0xf]).append(hex[v & 0xf]);
+            }
             return sb.toString();
         } catch (Exception e) {
             return null;
@@ -261,15 +237,26 @@ public class DaemonManager {
      *  里的二进制废弃（extractBinaryLocked 验过新二进制后顺手删掉它）。
      *  1.0.150：临时兜底目录已删，extractBinary 失败就直接返回 null，
      *  不再往 /data/local/tmp 里拷。 */
+    // 已校验二进制的进程内缓存（路径+长度+修改时间+标记 SHA）：
+    // extractBinary 在每次表单保存/操作时都会被调，原来每次都把整份
+    // 二进制重新 SHA256 一遍；文件没动过就直接认缓存，动过才重算。
+    private static volatile String readyBinCacheKey = null;
+
     private static String binPathIfReady(Context ctx) {
         File dir = deFilesDir(ctx);
         File out = new File(dir, BIN_NAME);
         File marker = new File(dir, IPC_MARKER);
         if (out.exists() && marker.exists() && out.length() > 0 && out.canExecute()) {
             String expected = readMarkerSha(marker);
-            if (expected != null && expected.equals(sha256File(out))) {
+            if (expected == null) return null;
+            String key = out.getAbsolutePath() + "|" + out.length()
+                    + "|" + out.lastModified() + "|" + expected;
+            if (key.equals(readyBinCacheKey)) return out.getAbsolutePath();
+            if (expected.equals(sha256File(out))) {
+                readyBinCacheKey = key;
                 return out.getAbsolutePath();
             }
+            readyBinCacheKey = null;
         }
         return null;
     }
@@ -318,7 +305,12 @@ public class DaemonManager {
      *  顺手删掉（只剩 DE 这一份；删不掉也不影响——卸载时系统会清 CE
      *  目录）。只在新二进制已验证时删：解包失败时旧二进制还在，App
      *  还能用旧守护进程兜底（旧守护进程靠 inode 继续跑，不依赖路径）。 */
+    private static volatile boolean legacyCeCleaned = false;
+
     private static void cleanupLegacyCeBinary(Context ctx) {
+        // 进程内只清一次：原来每次 extractBinary 快路径都 listFiles 一遍 CE 目录。
+        if (legacyCeCleaned) return;
+        legacyCeCleaned = true;
         try {
             new File(ctx.getFilesDir(), BIN_NAME).delete();
             new File(ctx.getFilesDir(), BIN_NAME + ".ipc1").delete();
@@ -363,7 +355,7 @@ public class DaemonManager {
                 }
             }
             Process chmod = Runtime.getRuntime().exec(new String[]{"chmod", "755", out.getAbsolutePath()});
-            if (!chmod.waitFor(10, TimeUnit.SECONDS)) { chmod.destroy(); return null; }
+            if (!chmod.waitFor(10, TimeUnit.SECONDS)) { chmod.destroyForcibly(); return null; }
             // 校验重试一次（1.0.147）：首次运行时 root 授权弹窗可能还没点，
             // verifyBin 只有 5 秒超时；等 2 秒再验一次，只重试一次。两次都
             // 失败就返回 null，不再兜底——用户点了授权重进 App 就好。
@@ -462,7 +454,8 @@ public class DaemonManager {
             String r = o.optString("root", "");
             if (r.isEmpty()) r = o.optString("Root", "");
             return r;
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            android.util.Log.w("Ayu-go", "选择文件解析失败：" + sel, e);
             return "";
         }
     }
@@ -474,6 +467,7 @@ public class DaemonManager {
     }
 
     static String stripSlash(String s) { // 包内可见：MainActivity.saveDir 的同目录比较也要用它
+        if (s == null) return "";
         while (s.length() > 1 && s.endsWith("/")) s = s.substring(0, s.length() - 1);
         return s;
     }
@@ -484,34 +478,31 @@ public class DaemonManager {
     private static DaemonProc parseDaemonProcLine(String line) {
         if (line == null) return null;
         String t = line.trim();
-        if (!t.contains("Ayu-go") || !t.endsWith(" daemon")) return null;
+        if (!t.endsWith(" daemon")) return null;
         String[] f = t.split("\\s+");
         if (f.length < 3) return null;
+        // 二进制名必须是 Ayu-go 本身：原来只要求整行含 "Ayu-go"，
+        // 别的进程命令行里带这个词、行尾又是 daemon 时会被误认。
+        String bin = f[2];
+        int slash = bin.lastIndexOf('/');
+        if (!BIN_NAME.equals(slash >= 0 ? bin.substring(slash + 1) : bin)) return null;
         try {
             DaemonProc d = new DaemonProc();
             d.pid = Integer.parseInt(f[0]);
             d.uid = Integer.parseInt(f[1]);
-            d.bin = f[2];
+            d.bin = bin;
             // J-P2-12：--dir 从二进制路径之后找起，目录/二进制路径本身含 "--dir " 时不再错位。
-            int binEnd = t.indexOf(d.bin) >= 0 ? t.indexOf(d.bin) + d.bin.length() : 0;
+            int binEnd = t.indexOf(bin) + bin.length();
             int di = t.indexOf("--dir ", binEnd);
-            if (di < 0) di = t.indexOf("--dir ");
+            int skip = 6;
+            if (di < 0) { di = t.indexOf("--dir=", binEnd); }
             if (di >= 0) {
-                String rest = t.substring(di + 6).trim();
-                // A7-P2-19：用最后一个 " daemon" 切一次（与 --dir= 分支同款写法），
+                String rest = t.substring(di + skip).trim();
+                // A7-P2-19：用最后一个 " daemon" 切一次，
                 // 目录名本身以 " daemon" 结尾时不再被多剥。
                 int sp = rest.lastIndexOf(" daemon");
                 if (sp >= 0) rest = rest.substring(0, sp).trim();
                 d.root = rest;
-            } else {
-                int eq = t.indexOf("--dir=", binEnd);
-                if (eq < 0) eq = t.indexOf("--dir=");
-                if (eq >= 0) {
-                    String rest = t.substring(eq + 6).trim();
-                    int sp = rest.lastIndexOf(" daemon");
-                    if (sp >= 0) rest = rest.substring(0, sp).trim();
-                    d.root = rest;
-                }
             }
             return d;
         } catch (Exception ignored) {
@@ -533,7 +524,7 @@ public class DaemonManager {
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (System.currentTimeMillis() < deadline) {
             if (Boolean.FALSE.equals(pidAlive(pid))) return true;
-            try { Thread.sleep(100); } catch (InterruptedException ignored) { return false; }
+            try { Thread.sleep(200); } catch (InterruptedException ignored) { return false; }
         }
         return Boolean.FALSE.equals(pidAlive(pid));
     }
@@ -558,7 +549,7 @@ public class DaemonManager {
     /** 停一个守护进程：先 SIGTERM 等一轮（Go 守护进程收到 SIGTERM 会优雅退出），
      * 还在就补一次 SIGKILL 再等一轮，仍在才返回 false。调用方三处都要走它，
      * 别只发一次 SIGTERM 就当停了。 */
-    public static boolean killDaemonAndWait(DaemonProc proc, String root) {
+    public static boolean killDaemonAndWait(DaemonProc proc) {
         if (proc == null) return true;
         // J-P1-9：按 PID 判死，不用“按目录查不到”判死——无 --dir 的守护进程
         // 与 ps 为空时按目录永远查不到，会把活着的进程误判成已死。
@@ -591,7 +582,9 @@ public class DaemonManager {
                     String root = o.optString("root", "");
                     if (root.isEmpty()) root = o.optString("Root", "");
                     if (!root.isEmpty()) return root;
-                } catch (Exception ignored) {}
+                } catch (Exception e) {
+                    android.util.Log.w("Ayu-go", "记住的目录文件解析失败：" + path, e);
+                }
             }
         }
         // 3) 兜底：找 ayu.json，配置在 <目录>/配置/ayu.json
@@ -617,12 +610,15 @@ public class DaemonManager {
     /** 读日志文件后 N 行（root 读，任何属主的日志都能看）。 */
     public static String tailLog(String path, int lines) {
         if (path == null || path.isEmpty()) return "没有日志文件";
+        if (lines < 1) lines = 1;
+        if (lines > 10000) lines = 10000;
         String out = runSu("tail -n " + lines + " " + shellQuote(path), 10);
-        if (out == null) return "读日志失败（路径：" + path + "）";
-        return out.isEmpty() ? "（日志还是空的）" : out;
+        if (out == null) return "读日志失败，路径：" + path;
+        return out.isEmpty() ? "日志还是空的" : out;
     }
 
     public static String shellQuote(String s) {
+        if (s == null) s = "";
         return "'" + s.replace("'", "'\\''") + "'";
     }
 
@@ -638,6 +634,7 @@ public class DaemonManager {
         String remembered = findRememberedRoot();
         String saved = ctx.getSharedPreferences("ayu_native", Context.MODE_PRIVATE)
                 .getString("root_dir", "");
+        if (saved == null) saved = "";
         List<DaemonProc> procs = findAllDaemonProcs();
         for (DaemonProc proc : procs) {
             if (proc.root.isEmpty()) {
@@ -669,13 +666,13 @@ public class DaemonManager {
      */
     private static void migrateOldToFixed(String bin, String oldRoot) throws Exception {
         if (!configExists(oldRoot)) {
-            throw new Exception("旧目录里没有找到配置（" + oldRoot + "）");
+            throw new Exception("旧目录里没有找到配置，" + oldRoot);
         }
         DaemonProc proc = findDaemonProc(oldRoot);
         if (proc != null && proc.uid != 0) {
             // 非 root 的旧守护进程先停掉；停不掉也不在这里拦，后面 ping 旧守护进程
             // 还能连上就继续搬家，最后那道检查会再拦一次。
-            killDaemonAndWait(proc, oldRoot);
+            killDaemonAndWait(proc);
         }
         DaemonClient oldClient = new DaemonClient(bin, oldRoot);
         String lastErr = "";
@@ -717,7 +714,7 @@ public class DaemonManager {
         } catch (Exception ignored) {
         }
         DaemonProc leftover = findDaemonProc(oldRoot);
-        if (leftover != null && !killDaemonAndWait(leftover, oldRoot)) {
+        if (leftover != null && !killDaemonAndWait(leftover)) {
             throw new Exception("旧守护进程停不掉，怕两个守护进程同时管服务，这次先不动");
         }
     }
@@ -728,10 +725,6 @@ public class DaemonManager {
      * 先自动搬家，搬不动就继续用旧目录。传了 explicitRoot 就直接用它（设置页
      * 手动切换走这条路，不搬家，只换目录）。
      */
-    public static DaemonClient ensureDaemon(Context ctx) throws Exception {
-        return ensureDaemon(ctx, null);
-    }
-
     /** ensureDaemon 互斥：系统深浅切换重建 Activity 时两个实例可能并发 bootstrap，
      * 实例字段 bootstrapping 拦不住另一个实例，并发 ensureDaemon 会同时拉起两个
      * 守护进程。这里用静态锁串行化，第二个进来时第一个已经把守护进程拉起来了，
@@ -756,7 +749,7 @@ public class DaemonManager {
         } else {
             String saved = ctx.getSharedPreferences("ayu_native", Context.MODE_PRIVATE)
                     .getString("root_dir", "");
-            rootDir = saved.isEmpty() ? FIXED_ROOT : saved;
+            rootDir = saved == null || saved.isEmpty() ? FIXED_ROOT : saved;
         }
 
         // 快路径：私有目录里已有校验过的二进制（标记文件在），直接拿 status 当探针。
@@ -793,7 +786,7 @@ public class DaemonManager {
                         // J-P1-8：配置已搬过去但旧守护进程可能还没停，先兜底确认它死了再继续，
                         // 否则新旧两个守护进程会同时管同一份配置；停不掉就直接抛异常停下，不拉新。
                         DaemonProc leftover = findDaemonProc(oldRoot);
-                        if (leftover != null && !killDaemonAndWait(leftover, oldRoot)) {
+                        if (leftover != null && !killDaemonAndWait(leftover)) {
                             throw new Exception("旧守护进程停不掉，怕两个守护进程同时管服务，这次先不动："
                                     + e.getMessage());
                         }
@@ -814,8 +807,8 @@ public class DaemonManager {
         // 保存状态，服务本身继续运行），再由 root 接管。不要用 App 直连发 quit，
         // App 的 UID 和它不一样，连不上（同上）。
         if (old != null && old.uid != 0) {
-            if (!killDaemonAndWait(old, rootDir)) {
-                throw new Exception("旧守护进程（PID " + old.pid + "）停不掉，请先在 Termux 里停掉它再重试");
+            if (!killDaemonAndWait(old)) {
+                throw new Exception("旧守护进程，PID " + old.pid + "，停不掉，请先在 Termux 里停掉它再重试");
             }
         }
 
@@ -832,9 +825,9 @@ public class DaemonManager {
             DaemonProc oldProc = findDaemonProc(rootDir);
             try { client.cmd("quit"); } catch (Exception ignored) {}
             if (!waitDaemonGone(oldProc, rootDir, 5000)) {
-                throw new Exception("旧守护进程停不掉（PID "
+                throw new Exception("旧守护进程停不掉，PID "
                         + (oldProc == null ? "未知" : String.valueOf(oldProc.pid))
-                        + "），新守护进程起不来。请先在 Termux 里停掉它再重试。");
+                        + "，新守护进程起不来。请先在 Termux 里停掉它再重试。");
             }
         }
 
@@ -847,10 +840,10 @@ public class DaemonManager {
             // （非 root 的旧进程上面已经杀过，这里只剩 root 的。）
             DaemonProc stuck = findDaemonProc(rootDir);
             if (stuck != null && stuck.uid == 0) {
-                if (!killDaemonAndWait(stuck, rootDir)) {
-                    throw new Exception("守护进程已经在跑（PID " + stuck.pid
-                            + "），但 App 连不上它，也停不掉它。请先在 Termux 里执行 kill "
-                            + stuck.pid + " 掉它（kill 不走 IPC），再重试。");
+                if (!killDaemonAndWait(stuck)) {
+                    throw new Exception("守护进程已经在跑，PID " + stuck.pid
+                            + "，但 App 连不上它，也停不掉它。请先在 Termux 里执行 kill "
+                            + stuck.pid + " 掉它，kill 不走 IPC，再重试。");
                 }
             }
         }
@@ -880,14 +873,14 @@ public class DaemonManager {
         DaemonProc proc = findDaemonProc(rootDir);
         if (proc != null) {
             if (!runningVersion.isEmpty()) {
-                throw new Exception("守护进程仍是旧版本 " + runningVersion + "（PID " + proc.pid
-                        + "），新守护进程没接管。请先在 Termux 里对它执行 ./Ayu-go quit，再重试。");
+                throw new Exception("守护进程仍是旧版本 " + runningVersion + "，PID " + proc.pid
+                        + "，新守护进程没接管。请先在 Termux 里对它执行 ./Ayu-go quit，再重试。");
             }
-            throw new Exception("守护进程已经在跑（PID " + proc.pid + "），但 App 连不上它。最后一次错误："
-                    + shortConnErr(lastErr) + "。请先在 Termux 里执行 kill " + proc.pid + " 掉它（kill 不走 IPC，./Ayu-go quit 走 IPC、连不上的守护进程不会响应），再重试。");
+            throw new Exception("守护进程已经在跑，PID " + proc.pid + "，但 App 连不上它。最后一次错误："
+                    + shortConnErr(lastErr) + "。请先在 Termux 里执行 kill " + proc.pid + " 掉它，kill 不走 IPC，./Ayu-go quit 走 IPC、连不上的守护进程不会响应，再重试。");
         }
-        throw new Exception("15 秒还没起来（最后一次：" + shortConnErr(lastErr)
-                + "）。管理目录：" + rootDir + stillUsingSuffix(ctx, rootDir));
+        throw new Exception("15 秒还没起来，最后一次：" + shortConnErr(lastErr)
+                + "。管理目录：" + rootDir + stillUsingSuffix(ctx, rootDir));
     }
 
     /** 1.0.147：连接失败的原始报错缩成屏上能看的一句。Go 桥的 dial 报错里
@@ -897,10 +890,10 @@ public class DaemonManager {
      *  已经是中文短句的报错（su 被拒等）原样保留。 */
     static String shortConnErr(String e) {
         if (e == null || e.isEmpty()) return "没有返回";
-        android.util.Log.w("Ayu-go", "连接守护进程失败（完整错误）: " + e);
+        android.util.Log.w("Ayu-go", "连接守护进程失败，完整错误: " + e);
         String s = e;
-        if (s.startsWith("桥没有返回 JSON（输出：") && s.endsWith("）")) {
-            s = s.substring("桥没有返回 JSON（输出：".length(), s.length() - 1);
+        if (s.startsWith("桥没有返回 JSON，输出：")) {
+            s = s.substring("桥没有返回 JSON，输出：".length());
         }
         int dial = s.indexOf("dial unix @");
         if (dial >= 0) {
@@ -922,8 +915,8 @@ public class DaemonManager {
         try {
             String saved = ctx.getSharedPreferences("ayu_native", Context.MODE_PRIVATE)
                     .getString("root_dir", "");
-            if (!saved.isEmpty() && !stripSlash(saved).equals(stripSlash(attemptedRoot))) {
-                return "（仍用 " + saved + "）";
+            if (saved != null && !saved.isEmpty() && !stripSlash(saved).equals(stripSlash(attemptedRoot))) {
+                return "，仍用 " + saved;
             }
         } catch (Exception ignored) {}
         return "";

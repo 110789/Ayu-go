@@ -267,7 +267,23 @@ func (d *Daemon) adoptRunningAtStartup() {
 		if len(adopted) == 0 {
 			continue
 		}
-		d.logAdopted(s, adopted)
+		if ok, _ := d.startGate(s); !ok {
+			// 条件未满足不接管为期望运行：记条件托管交
+			// featureTick 自动停，不 markDesired 被监督复活。
+			f := d.features()
+			d.mu.Lock()
+			if f.phase[s.ID] != phaseSuppressed {
+				f.phase[s.ID] = phaseStarted
+			}
+			d.mu.Unlock()
+			continue
+		}
+		d.mu.Lock()
+		suppressed := d.feat != nil && d.feat.phase[s.ID] == phaseSuppressed
+		d.mu.Unlock()
+		if suppressed {
+			continue
+		}
 		d.markDesired(s.ID, true)
 	}
 }

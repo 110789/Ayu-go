@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- UiHelper 键盘滚动 350ms 复核 Runnable 的 tag 键（合并重复触发用）。 -->
+    <item name="scroll_recheck" type="id" />
+</resources>

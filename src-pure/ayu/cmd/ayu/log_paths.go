@@ -227,7 +227,7 @@ func (d *Daemon) cmdSetServiceLogDir(r Request) Response {
 	if len(r.Args) != 2 {
 		return Response{Msg: "用法: logs.service <服务标识> <绝对目录|->"}
 	}
-	id := d.resolveID(r.Args[0])
+	id := r.Args[0]
 	if _, found := d.svcByID(id); !found {
 		return Response{Msg: "没有这个服务: " + id}
 	}

@@ -138,10 +138,51 @@ func notifyBroadcastArgs(tag, title, body, token string) []string {
 //
 // 显式广播（-n 指到接收器），App 没在前台也能收到；系统会在需要时把
 // App 进程拉起来再投递。尽力而为：发失败只记日志，不影响守护进程干活。
+type notifyJob struct {
+	d                *Daemon
+	tag, title, body string
+	done             chan struct{} // 非空时是 flush 屏障：worker 处理到这里就关它
+}
+
+// 通知异步队列：am broadcast 最坏卡 5 秒，同步发会把调用它的
+// 主循环（监督/探活/条件检查）一起拖住。单 worker 串行发送
+// 保持同 tag 通知的先后（崩溃→恢复不能倒序）；队列满时丢弃
+// 并记日志，绝不阻塞调用方。守护进程退出时队列里没发出的
+// 通知会丢——尽力而为的通知可以接受这个取舍。
+var (
+	notifyQueue      = make(chan notifyJob, 64)
+	notifyWorkerOnce sync.Once
+)
+
+func startNotifyWorker() {
+	notifyWorkerOnce.Do(func() {
+		go func() {
+			for j := range notifyQueue {
+				if j.done != nil {
+					close(j.done)
+					continue
+				}
+				j.d.sendNotify(j.tag, j.title, j.body)
+			}
+		}()
+	})
+}
+
 func (d *Daemon) notifyApp(tag, title, body string) {
 	if tag == "" || title == "" {
 		return
 	}
+	startNotifyWorker()
+	select {
+	case notifyQueue <- notifyJob{d: d, tag: tag, title: title, body: body}:
+	default:
+		if d.lg != nil {
+			d.lg.Printf("通知队列已满，丢弃通知 %s", tag)
+		}
+	}
+}
+
+func (d *Daemon) sendNotify(tag, title, body string) {
 	// 1.0.109：广播带 token，接收器对不上就丢（audit #4 J-P1-2 的
 	// 长期修法）。token 拿不到就不发——没 token 的广播一定会被丢，
 	// 发了也白发，只记一笔。
@@ -227,4 +268,14 @@ func fmtMemKB(kb int64) string {
 		return fmt.Sprintf("%.1f MB", float64(kb)/1024)
 	}
 	return fmt.Sprintf("%d KB", kb)
+}
+
+// flushNotifyQueue 等队列里已排的通知都发完。仅测试保留：
+// 异步 worker 会在测试清理临时目录后还写 token 文件，测试
+// 靠它收敛；生产路径不调用，不要当死代码删。
+func flushNotifyQueue() {
+	startNotifyWorker()
+	done := make(chan struct{})
+	notifyQueue <- notifyJob{done: done}
+	<-done
 }

@@ -129,6 +129,7 @@ func findTaskRuntime(names []string, script, workDir string) string {
 	}
 	return ""
 }
+
 // taskShebang 只读脚本首行，解析 #! 解释器与参数。
 // warnf（可为 nil）由调用方传入 daemon.log 的写入口：首行超长时
 // A8-P2-6 以前用标准库 log.Printf，警告只到进程 stderr、进不了

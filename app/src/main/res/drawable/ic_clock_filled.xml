@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 底栏定时任务 tab 选中实心版（1.0.213）：实心圆盘，指针镂空。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#000000" android:fillType="evenOdd"
+        android:pathData="M12,2.5 a9.5,9.5 0 1,0 0,19 a9.5,9.5 0 1,0 0,-19 Z
+                          M11,7 h2 v5.6 l4.2,2.8 l-1.1,1.7 L11,13.6 Z" />
+</vector>

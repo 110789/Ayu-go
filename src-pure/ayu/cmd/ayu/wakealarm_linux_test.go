@@ -3,7 +3,6 @@
 package main
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
@@ -24,9 +23,6 @@ func TestWakeAlarmCreateArmFire(t *testing.T) {
 		return
 	}
 	defer w.close()
-	if w.describe() == "" {
-		t.Fatal("describe is empty")
-	}
 	w.arm(150 * time.Millisecond)
 	select {
 	case <-fired:
@@ -101,7 +97,7 @@ func TestWakeAlarmWaiterActuallyFires(t *testing.T) {
 		t.Fatalf("monotonic timerfd: %v", err)
 	}
 	fired := make(chan struct{}, 4)
-	w, err := startWakeAlarm(fd, 1, func() {
+	w, err := startWakeAlarm(fd, func() {
 		select {
 		case fired <- struct{}{}:
 		default:
@@ -134,15 +130,12 @@ func TestWakeAlarmHasClockWatcher(t *testing.T) {
 	if err != nil {
 		t.Skipf("timerfd unavailable: %v", err)
 	}
-	w, err := startWakeAlarm(fd, 1, func() {})
+	w, err := startWakeAlarm(fd, func() {})
 	if err != nil {
 		t.Fatalf("startWakeAlarm: %v", err)
 	}
 	defer w.close()
 	if w.watchFd < 0 {
 		t.Fatal("clock watcher fd missing; clock jumps would leave the alarm stale")
-	}
-	if got := w.describe(); !strings.Contains(got, "系统时间变更时自动重算") {
-		t.Fatalf("describe should mention clock-jump correction, got %q", got)
 	}
 }

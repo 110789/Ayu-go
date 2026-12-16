@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -45,6 +46,9 @@ type TaskState struct {
 	// Interrupted 表示上次执行是被守护进程退出打断的，下次启动
 	// 应标为“上次未完成”而不是失败 RC 255。
 	Interrupted bool `json:"interrupted,omitempty"`
+	// PendingCond 表示任务已到点但执行条件未满足、在等条件补跑
+	// （CondMiss=wait）。持久化，守护进程重启后继续等。
+	PendingCond bool `json:"pending_cond,omitempty"`
 }
 
 type stateFile struct {
@@ -62,6 +66,16 @@ type stateFile struct {
 	// LastLogCleanupUnix 是上次日志自动清理的时间（秒，1.0.144 起）：
 	// 每天最多清一次，守护进程重启后靠它接着算，不重复清。
 	LastLogCleanupUnix int64 `json:"last_log_cleanup_unix,omitempty"`
+	// 条件运行标记（1.0.192）：跨守护进程重启保留（同一次开机内）。
+	// 只在内存时，打开 App 触发守护进程升级重启，首轮条件评估
+	// condPrev 为空被当成翻转，外杀无守护的服务又被拉起。
+	CondPrev map[string]bool     `json:"cond_prev,omitempty"`
+	Phase    map[string]svcPhase `json:"phase,omitempty"`
+	// 旧版四标记字段只读迁移（1.0.193 起不再写入）。
+	CondManaged  map[string]bool `json:"cond_managed,omitempty"`
+	CondSuppress map[string]bool `json:"cond_suppress,omitempty"`
+	CycleStarted map[string]bool `json:"cycle_started,omitempty"`
+	PendingGate  map[string]bool `json:"pending_gate,omitempty"`
 }
 
 type restartInfo struct {
@@ -84,52 +98,68 @@ type Daemon struct {
 	// cleanupMu 只在日志清理里拿（cleanupLogs 内部再拿 logMu 做截断），
 	// 顺序在 logMu 之前（cleanupMu → logMu），其余代码绝不拿它；
 	// mu 与 cleanupMu 从不同时持有（maybeCleanupLogs 先后拿，不嵌套）。
-	mu           sync.Mutex
-	stMu         sync.Mutex
-	opMu         sync.Mutex
-	cleanupMu    sync.Mutex // 串行化日志清理（定时 + 手动立即清理互斥）
-	cfg          Config
-	procs        map[string]procInfo
-	children     map[string]procInfo
-	discovered   map[string][]procInfo
-	portOwn      map[string]portOwnEntry // 端口归属缓存（2.1.33）：服务 ID → 上次认领结果，内存里，不持久化
-	desired      map[string]bool
-	bootDone     map[string]bool // bootSequence 已处理过的自启服务（成功或 3 次失败均算）
-	booting      map[string]bool // 正在由开机/重载路径拉起的服务（bootStartWithRetry 进行中，含后台重试）：监督器跳过它，免得把它当崩溃（1.0.159，监督与启动竞态）
-	exits        map[string]string
-	rst          map[string]*restartInfo
-	tstate       map[string]TaskState
-	running      map[string]bool
-	supReq       bool
-	coldStart    bool
-	quit         context.CancelFunc
-	ctx          context.Context // runDaemon 的退出 ctx，tryRestart 的退避等待用它打断
-	opsWG        sync.WaitGroup  // 在途 startSvc/stopSvc/tryRestart/bootSequence/mainLoop：quit 时等它们收敛（有宽限）
-	opsMu        sync.Mutex      // 串行化 opsAdd 与“退出开始”标志（见 opsAdd）
-	opsQuitting  bool            // 退出已开始：新的 start/stop/reload 直接拒绝，不再 Add
-	boot         time.Time
-	createdTicks int64     // Daemon 结构体创建时刻的时钟滴答（/proc/uptime，单调）：F3 只认此时刻之后出现的进程（H1）
-	sysBoot      time.Time // 系统开机时间（/proc/stat btime），boot@ 任务的基线
-	wake         chan struct{}
+	mu         sync.Mutex
+	stMu       sync.Mutex
+	opMu       sync.Mutex
+	cleanupMu  sync.Mutex // 串行化日志清理（定时 + 手动立即清理互斥）
+	cfg        Config
+	procs      map[string]procInfo
+	children   map[string]procInfo
+	discovered map[string][]procInfo
+	portOwn    map[string]portOwnEntry // 端口归属缓存（2.1.33）：服务 ID → 上次认领结果，内存里，不持久化
+	desired    map[string]bool
+	bootDone   map[string]bool // bootSequence 已处理过的自启服务（成功或 3 次失败均算）
+	booting    map[string]bool // 正在由开机/重载路径拉起的服务（bootStartWithRetry 进行中，含后台重试）：监督器跳过它，免得把它当崩溃（1.0.159，监督与启动竞态）
+	exits      map[string]string
+	rst        map[string]*restartInfo
+	tstate     map[string]TaskState
+	running    map[string]bool
+	supReq     bool
+	// 环境事件源按类记录（mu 保护）：哪类事件源活着，哪类条件
+	// 才走事件触发 + 5 分钟漏报兜底；缺哪类，哪类沿用 15 秒
+	// 兜底评估。WiFi 只认 RTNETLINK（uevent 关联时常不发）。
+	envWifiOn     bool        // RTNETLINK 链路/地址事件
+	envChargeOn   bool        // uevent 电源事件
+	envUnlockOn   bool        // inotify 盯 CE 父目录（解锁）
+	condForce     atomic.Bool // 环境事件/规则变更要求立即评估条件
+	condWifiFresh atomic.Bool // 环境事件要求本轮失效 WiFi 缓存现读（envKick 置位）
+	coldStart     bool
+	quit          context.CancelFunc
+	ctx           context.Context // runDaemon 的退出 ctx，tryRestart 的退避等待用它打断
+	opsWG         sync.WaitGroup  // 在途 startSvc/stopSvc/tryRestart/bootSequence/mainLoop：quit 时等它们收敛（有宽限）
+	opsMu         sync.Mutex      // 串行化 opsAdd 与“退出开始”标志（见 opsAdd）
+	opsQuitting   bool            // 退出已开始：新的 start/stop/reload 直接拒绝，不再 Add
+	boot          time.Time
+	createdTicks  int64     // Daemon 结构体创建时刻的时钟滴答（/proc/uptime，单调）：F3 只认此时刻之后出现的进程（H1）
+	sysBoot       time.Time // 系统开机时间（/proc/stat btime），boot@ 任务的基线
+	wake          chan struct{}
 	// 卸载看门（1.0.147）：uninstallCh 是 inotify 信号（buffered 1），
 	// uninstalling 一旦立起来，saveState 与一切新启动（服务/开机
 	// 序列/任务）都停掉，删完的文件不会再长出来；taskProcs 记在跑
 	// 任务的 shell PID（组首），卸载清理直接按组杀。三个字段都由 mu 保护。
-	uninstallCh  chan struct{}
-	uninstalling bool
-	taskProcs    map[string]int
-	lg           *log.Logger
-	logMu        sync.Mutex        // serializes logger file replacement, separate from cfg
-	alerts       map[string]string // GaveUp 持久告警：服务 ID → 时间+原因
+	uninstallCh      chan struct{}
+	uninstalling     bool
+	uninstallWatcher *uninstallWatcher // 当前卸载看门（复核不通过时重建，mu 保护）
+	taskProcs        map[string]int
+	taskProcStarts   map[string]string // 任务 shell 登记 PID 的 starttime（卸载杀前验活，防 PID 复用误杀）
+	lg               *log.Logger
+	logMu            sync.Mutex        // serializes logger file replacement, separate from cfg
+	alerts           map[string]string // GaveUp 持久告警：服务 ID → 时间+原因
 
 	lastState          []byte
 	lastStatePath      string
 	logFile            *os.File
 	wakeErrLast        time.Time
-	eventsErr          string // 上一次进程退出监听失败的报错；只在变化时记日志
-	alarmErrLast       string // 上一次唤醒闹钟布防失败的报错；只在变化时记日志
-	alarmDead          bool   // 唤醒闹钟已死（loop 连续 5 次失败退出，或创建/重建失败）；report() 暴露（A7-P2-29）
-	lastLogCleanupUnix int64  // 上次日志自动清理时间（秒，1.0.144 起；mu 保护，state 持久化）
+	eventsErr          string        // 上一次进程退出监听失败的报错；只在变化时记日志
+	alarmErrLast       string        // 上一次唤醒闹钟布防失败的报错；只在变化时记日志
+	alarmDead          bool          // 唤醒闹钟已死（loop 连续 5 次失败退出，或创建/重建失败）；report() 暴露（A7-P2-29）
+	lastLogCleanupUnix int64         // 上次日志自动清理时间（秒，1.0.144 起；mu 保护，state 持久化）
+	feat               *featureState // 1.0.182 新功能运行时状态（mu 保护，懒初始化）
+	wifiMu             sync.Mutex    // WiFi 读数单飞（cachedWifiSSID），锁顺序 wifiMu → mu
+	svcOpsMu           sync.Mutex    // 保护 svcOps 表本身
+	svcOps             map[string]*svcOpEntry
+	pidsNeg            map[string]pidsNegEntry // pidsOf 负结果短 TTL 缓存（mu 保护）
+	removedSvc         map[string]Service      // reload 删除但进程还在跑的服务登记（进程死后清残留，mu 保护）
 
 	// Test seams for the boot sequence; nil/zero in production.
 	bootStartFn   func(id string) (string, error)
@@ -153,25 +183,26 @@ func newDaemon(p Paths) (*Daemon, error) {
 		sysBoot = time.Now()
 	}
 	d := &Daemon{
-		paths:        p,
-		procs:        map[string]procInfo{},
-		children:     map[string]procInfo{},
-		discovered:   map[string][]procInfo{},
-		portOwn:      map[string]portOwnEntry{},
-		desired:      map[string]bool{},
-		bootDone:     map[string]bool{},
-		booting:      map[string]bool{},
-		exits:        map[string]string{},
-		rst:          map[string]*restartInfo{},
-		tstate:       map[string]TaskState{},
-		running:      map[string]bool{},
-		boot:         time.Now(),
-		createdTicks: uptimeTicks(),
-		sysBoot:      sysBoot,
-		wake:         make(chan struct{}, 1),
-		uninstallCh:  make(chan struct{}, 1),
-		taskProcs:    map[string]int{},
-		alerts:       map[string]string{},
+		paths:          p,
+		procs:          map[string]procInfo{},
+		children:       map[string]procInfo{},
+		discovered:     map[string][]procInfo{},
+		portOwn:        map[string]portOwnEntry{},
+		desired:        map[string]bool{},
+		bootDone:       map[string]bool{},
+		booting:        map[string]bool{},
+		exits:          map[string]string{},
+		rst:            map[string]*restartInfo{},
+		tstate:         map[string]TaskState{},
+		running:        map[string]bool{},
+		boot:           time.Now(),
+		createdTicks:   uptimeTicks(),
+		sysBoot:        sysBoot,
+		wake:           make(chan struct{}, 1),
+		uninstallCh:    make(chan struct{}, 1),
+		taskProcs:      map[string]int{},
+		taskProcStarts: map[string]string{},
+		alerts:         map[string]string{},
 	}
 	d.lg = log.New(os.Stderr, "", log.LstdFlags)
 	if sysBootUnknown {
@@ -199,6 +230,15 @@ func newDaemon(p Paths) (*Daemon, error) {
 		d.logMu.Unlock()
 	}
 	d.loadState()
+	if d.coldStart {
+		// 冷启动 desired 重置立即落盘（1.0.199）：state 里换成
+		// 本次开机标识 + 非自启服务 desired=false。否则冷启动
+		// 守护进程在任何 saveState 之前退出，下一次启动仍读到
+		// 上次开机的 state，desired 语义靠反复冷启动判定兜底；
+		// 落盘后同一次开机内守护进程重启走非冷启动恢复，
+		// 非自启服务也不会把重启前的 desired 带回来。
+		d.saveState()
+	}
 	// 只在非冷启动时认领外部进程：冷启动下 desired 为空，停机期间
 	// 用户手动起的同名应用会被误认领并纳入崩溃重启；管理器重启时
 	// desired 已从 state 恢复，已停的服务因 desired 已知而不会被认领。
@@ -248,6 +288,42 @@ func (d *Daemon) loadConfig() error {
 // 磁盘配置绕过 svc.add/svc.tune 的校验，BackoffMaxSec 这类值乘上
 // time.Second 会回绕成负数、让退避/停止等待失效。超限按默认（0）处理并记日志。
 func (d *Daemon) clampConfigRanges(c *Config) {
+	// 手改/导入的配置绕过 svc.add/task.add 校验：非法 ID（拼进
+	// 日志路径有穿越风险）与重复 ID（desired/procs/report 按 ID
+	// 索引会互相串扰）的条目在这里丢弃并记日志，保留第一条。
+	// 这是全部配置入口（load/reload/import/legacy）的共同收口。
+	{
+		seen := map[string]bool{}
+		kept := c.Services[:0]
+		for _, s := range c.Services {
+			if !validID(s.ID) {
+				d.lg.Printf("配置里服务标识 %q 不合法，已丢弃该服务", s.ID)
+				continue
+			}
+			if seen[s.ID] {
+				d.lg.Printf("配置里服务标识 %s 重复，已丢弃后面的条目", s.ID)
+				continue
+			}
+			seen[s.ID] = true
+			kept = append(kept, s)
+		}
+		c.Services = kept
+		seen = map[string]bool{}
+		keptT := c.Tasks[:0]
+		for _, t := range c.Tasks {
+			if !validID(t.ID) {
+				d.lg.Printf("配置里任务标识 %q 不合法，已丢弃该任务", t.ID)
+				continue
+			}
+			if seen[t.ID] {
+				d.lg.Printf("配置里任务标识 %s 重复，已丢弃后面的条目", t.ID)
+				continue
+			}
+			seen[t.ID] = true
+			keptT = append(keptT, t)
+		}
+		c.Tasks = keptT
+	}
 	if c.CheckSec < 10 || c.CheckSec > 3600 {
 		d.lg.Printf("配置后台检查间隔 %d 超出 10-3600 秒，按默认 60 秒处理", c.CheckSec)
 		c.CheckSec = 60
@@ -289,12 +365,44 @@ func (d *Daemon) clampConfigRanges(c *Config) {
 			d.lg.Printf("服务 %s 的端口 %d 超出 0-65535，按默认处理", s.ID, s.Port)
 			s.Port = 0
 		}
+		switch s.Kind {
+		case "program", "script", "app":
+		default:
+			d.lg.Printf("服务 %s 的类型 %q 不认识，按程序/脚本处理", s.ID, s.Kind)
+			if isScriptFile(s.Exe) {
+				s.Kind = "script"
+			} else {
+				s.Kind = "program"
+			}
+		}
+		switch strings.ToUpper(strings.TrimSpace(s.StopSignal)) {
+		case "", "TERM", "INT", "HUP", "QUIT":
+		default:
+			d.lg.Printf("服务 %s 的停止信号 %q 不认识，按 TERM 处理", s.ID, s.StopSignal)
+			s.StopSignal = ""
+		}
+		d.clampServiceFeatures(s)
 	}
+	d.sanitizeDependsOn(c)
 	for i := range c.Tasks {
 		t := &c.Tasks[i]
 		if t.TimeoutSec < 0 || t.TimeoutSec > 86400 {
-			d.lg.Printf("任务 %s 的超时 %d 超出 0-86400 秒，按默认处理", t.ID, t.TimeoutSec)
-			t.TimeoutSec = 0
+			// 超限不钳成 0（不限时）：上限钳到 86400，负数
+			// 按默认 1800，绝不把有限超时放大成不限时。
+			d.lg.Printf("任务 %s 的超时 %d 超出 0-86400 秒，已钳制", t.ID, t.TimeoutSec)
+			if t.TimeoutSec > 86400 {
+				t.TimeoutSec = 86400
+			} else {
+				t.TimeoutSec = 1800
+			}
+		}
+		if t.CondMiss != "" && t.CondMiss != "wait" && t.CondMiss != "skip" {
+			d.lg.Printf("任务 %s 的条件不满足处理 %q 不认识，按等条件补跑处理", t.ID, t.CondMiss)
+			t.CondMiss = ""
+		}
+		if len([]rune(t.CondWifiSSID)) > 64 || hasControlRune(t.CondWifiSSID) {
+			d.lg.Printf("任务 %s 的 WiFi 条件名称无效，已忽略该条件", t.ID)
+			t.CondWifiSSID = ""
 		}
 	}
 }
@@ -391,6 +499,20 @@ func (d *Daemon) currentStateFile() stateFile {
 	for k, v := range d.exits {
 		st.Exits[k] = v
 	}
+	if d.feat != nil {
+		st.CondPrev = map[string]bool{}
+		for k := range d.feat.condKnown {
+			if d.feat.condKnown[k] {
+				st.CondPrev[k] = d.feat.condPrev[k]
+			}
+		}
+		st.Phase = map[string]svcPhase{}
+		for k, v := range d.feat.phase {
+			if v != "" {
+				st.Phase[k] = v
+			}
+		}
+	}
 	return st
 }
 
@@ -468,6 +590,23 @@ func (d *Daemon) loadState() {
 		d.coldStart = st.BootID == "" || st.BootID != bootID
 	}
 
+	if d.coldStart {
+		// 冷启动 desired 语义（1.0.199）：开机自启关的服务，
+		// 重启手机后 desired 重置为关，条件满足也不自动启动，
+		// 直到用户手动打开开关；开机自启开的服务由开机序列
+		// 按条件门启动并记 desired。显式写 false 而不是留空，
+		// 免得后续认领/翻转路径把“无记录”当成待恢复意图。
+		for _, s := range d.cfg.Services {
+			if s.hasConditions() && !s.CondDisabled {
+				// 条件规则本身就是启用意图（1.0.200）：保存规则
+				// 即启用，冷启动条件满足自动启动，不必手动开开关；
+				// 手动关开关置 CondDisabled 才禁用规则。
+				d.desired[s.ID] = true
+			} else if !s.Auto {
+				d.desired[s.ID] = false
+			}
+		}
+	}
 	// Procs 接管只在非冷启动时做：冷启动下旧 PID+starttime 碰撞
 	// （概率低）会把无关进程认成服务，且 desired 不应被接管带起来。
 	if !d.coldStart {
@@ -496,6 +635,41 @@ func (d *Daemon) loadState() {
 			}
 		}
 	}
+	if !d.coldStart {
+		// 恢复条件标记：守护进程重启（打开 App 升级/被杀重拉）后
+		// 首轮评估不再是假翻转，外杀抑制与手动停抑制继续生效。
+		// 冷启动（手机重启）不恢复，新一轮开机周期重新判定。
+		f := d.ensureFeatLocked()
+		for id, sat := range st.CondPrev {
+			if d.cfg.service(id) != nil {
+				f.condPrev[id] = sat
+				f.condKnown[id] = true
+			}
+		}
+		for id, ph := range st.Phase {
+			if d.cfg.service(id) != nil {
+				switch ph {
+				case phaseWaiting, phaseStarted, phaseSuppressed:
+					f.phase[id] = ph
+				}
+			}
+		}
+		// 旧版四标记只读迁移：按优先级抑制 > 已启动 > 等待 >
+		// 托管(按已启动) 填空位。state 里已有新版 phase 时
+		// 不覆盖——新旧字段并存（升降级混写）以新版为准，
+		// 旧标记只是还没被下一次 saveState 清掉的残留。
+		legacy := func(src map[string]bool, ph svcPhase) {
+			for id, v := range src {
+				if v && d.cfg.service(id) != nil && f.phase[id] == "" {
+					f.phase[id] = ph
+				}
+			}
+		}
+		legacy(st.CondSuppress, phaseSuppressed)
+		legacy(st.CycleStarted, phaseStarted)
+		legacy(st.PendingGate, phaseWaiting)
+		legacy(st.CondManaged, phaseStarted)
+	}
 	if d.alerts == nil {
 		d.alerts = map[string]string{}
 	}
@@ -518,6 +692,12 @@ func (d *Daemon) loadState() {
 		d.exits[id] = msg
 	}
 	for id, ts := range st.Tasks {
+		// 与 desired/alerts/exits 同款过滤：配置里已删任务的
+		// 状态不恢复，否则永久留在 state 里，重建同 ID 任务会
+		// 继承旧 LastUnix/SchedDay/PendingCond 误补跑或吃掉定时。
+		if d.cfg.task(id) == nil {
+			continue
+		}
 		ts.Running = false
 		// RC==-1 的任务一律按“未完成”展示（lastText 已有 RC==-1 →
 		// "未完成"的分支）：不要把它折算成 255，否则一次守护进程
@@ -536,11 +716,32 @@ func (d *Daemon) loadState() {
 	d.lastLogCleanupUnix = st.LastLogCleanupUnix
 }
 
+// kick 只唤醒主循环，不强制评估条件：监督/任务/设置等普通
+// 唤醒不该顺带 fork cmd wifi status 重评一遍条件（事件驱动
+// 主路径下那是隐藏轮询）。条件评估由 envKick/condKick 触发，
+// 或按兜底节奏到期（见 featureTick 的 doCond）。
 func (d *Daemon) kick() {
 	select {
 	case d.wake <- struct{}{}:
 	default:
 	}
+}
+
+// condKick 规则/任务配置变更后立即评估条件（保存即启用、
+// 事件基线建立），不等兜底节奏。
+func (d *Daemon) condKick() {
+	d.condForce.Store(true)
+	d.kick()
+}
+
+// envKick 环境事件（WiFi/充电/解锁变化）专用唤醒：除立即
+// 评估外，还要求 featureTick 失效 WiFi 1 秒缓存现读。事件
+// 到达前刚读过的旧 SSID 若被缓存命中，本轮评估看不到翻转、
+// 不产生候选，之后无新事件就要等兜底——事件驱动却仍慢的
+// 隐藏一环。事件本身不记日志（1.0.203：日志只留结果行）。
+func (d *Daemon) envKick() {
+	d.condWifiFresh.Store(true)
+	d.condKick()
 }
 
 func runDaemon(p Paths) error {
@@ -611,11 +812,18 @@ func runDaemon(p Paths) error {
 	if werr != nil {
 		d.lg.Printf("卸载看门启动失败（App 卸载后需手动清理）: %v", werr)
 	} else {
-		defer watcher.Close()
+		d.mu.Lock()
+		d.uninstallWatcher = watcher
+		d.mu.Unlock()
+		defer func() {
+			d.mu.Lock()
+			w := d.uninstallWatcher
+			d.mu.Unlock()
+			if w != nil {
+				w.Close()
+			}
+		}()
 	}
-	// A6-P1-3：启动日志里打一行 token 文件实际路径（只写路径，不写值），
-	// 方便与 App 的 NotifyReceiver 读到的位置核对。
-	d.lg.Printf("通知 token 文件：%s", notifyTokenPathFor(p.Root))
 	// Upgrade known flat unified instances under the exclusive instance lock.
 	if cfg := d.snapshot(); cfg.StorageDir != "" && cfg.StorageLayout == "" {
 		if response := d.cmdSetStorage(Request{Cmd: "storage.set", Args: []string{cfg.StorageDir}}); !response.OK {
@@ -637,14 +845,13 @@ func runDaemon(p Paths) error {
 	// 唤醒锁探测必须在 mainLoop/bootSequence 启动之前做：探测走引用
 	// 计数的 acquire/release，若在任务执行期间探测、直接写
 	// wake_unlock，会把任务正持有的同名内核锁解掉。
-	d.lg.Printf("守护进程启动 pid=%d 配置=%s", os.Getpid(), p.ConfigFile())
-	if wakeLockSupported() {
-		d.lg.Printf("唤醒锁可用：任务执行期间将保持 CPU 唤醒")
-	} else {
-		d.lg.Printf("唤醒锁不可用（/sys/power/wake_lock 不可写）：息屏任务可能被系统再次挂起")
+	// 日志只留结果行（1.0.203）：启动成功不记，唤醒锁/冻结
+	// 只在不可用（失败）时记一句。
+	if !wakeLockSupported() {
+		d.lg.Printf("唤醒锁不可用：息屏任务可能被系统再次挂起")
 	}
-	if fs := freezerState(); fs != "" {
-		d.lg.Printf("进程冻结状态: %s", fs)
+	if fs := freezerState(); strings.HasPrefix(fs, "frozen") {
+		d.lg.Printf("守护进程被冻结，定时任务无法执行")
 	}
 	// 1.0.157：启动认领（adoption bug）——冷启动时 procs 记录为空，
 	// 监督器认不出已在运行的自启服务，会反复重拉并撞端口守卫。
@@ -683,11 +890,11 @@ func runDaemon(p Paths) error {
 	if d.isUninstalling() {
 		// 卸载清理已在主循环里同步做完、文件已删：这里绝不能再
 		// saveState，否则状态文件会把刚删掉的配置根重建出来。
-		d.lg.Printf("守护进程退出（App 已卸载，清理已完成）")
+		d.lg.Printf("守护进程已退出")
 		return err
 	}
 	d.saveState()
-	d.lg.Printf("守护进程退出（受管服务继续运行）")
+	d.lg.Printf("守护进程已退出")
 	return err
 }
 
@@ -867,7 +1074,7 @@ func (d *Daemon) dispatch(r Request) Response {
 	case "status":
 		return okData("", d.report())
 	case "start", "stop", "restart":
-		id := d.resolveID(d.arg(r, 0))
+		id := d.arg(r, 0)
 		if id == "" {
 			return Response{Msg: "缺少服务标识"}
 		}
@@ -875,16 +1082,33 @@ func (d *Daemon) dispatch(r Request) Response {
 		// 免得一次停止等 5 秒时堵住其他变更 IPC。
 		switch r.Cmd {
 		case "start":
-			// resetBackoff 只在启动成功后做：失败时服务仍是死的，
-			// 告警与重启计数不应被清掉。
+			// 手动启动只表达意图：条件/解锁/依赖硬门未开时
+			// 进入等待状态，门开后自动启动。
+			if sv, found := d.svcByID(id); found {
+				d.noteManualStart(id)
+				if reason := d.manualStartGate(sv); reason != "" && reason != manualAlreadyRunning {
+					return okMsg(sv.Name + " " + reason + "，就绪后自动启动")
+				}
+			}
 			msg, err := d.startSvc(id, true)
 			if err == nil {
+				// 不再补 noteManualStart：会清掉 startSvc 刚记的
+				// phase=started（防外杀复活标记）。
 				d.resetBackoff(id)
 				d.logStartMsg(id, msg)
 			}
 			return result(msg, err)
 		case "stop":
-			return result(d.stopSvc(id))
+			// 先记手动停抑制再停：stopSvc 等待期间条件翻转的
+			// featureTick 不看 desired、看 phase，
+			// 停完才记会留一个把刚停的服务又拉起的窗口。停失败
+			// 时抑制保留也对：用户已表达停止意图，之后外杀不
+			// 应被条件复活，直到条件翻转或手动启动。
+			if _, found := d.svcByID(id); found {
+				d.noteManualStop(id)
+			}
+			msg, err := d.stopSvc(id)
+			return result(msg, err)
 		default:
 			// restart：停失败直接返回；启动失败时把 desired 恢复成
 			// 调用前的值（服务仍在跑就该继续被守护，别永久失守）。
@@ -903,6 +1127,15 @@ func (d *Daemon) dispatch(r Request) Response {
 			m1, err := d.stopSvc(id)
 			if err != nil {
 				return result(m1, err)
+			}
+			d.noteManualStart(id)
+			// restart 与 start 同款手动门（新鲜条件评估）：门未开
+			// 进等待、门开自动启动，不吃 condPrev 旧缓存放行。
+			if sv, found := d.svcByID(id); found {
+				if reason := d.manualStartGate(sv); reason != "" && reason != manualAlreadyRunning {
+					d.resetBackoff(id)
+					return okMsg(m1 + "\n" + sv.Name + " " + reason + "，就绪后自动启动")
+				}
 			}
 			m2, err := d.startSvc(id, true)
 			if err != nil {
@@ -936,6 +1169,9 @@ func (d *Daemon) dispatch(r Request) Response {
 	case "svc.hide", "svc.show":
 		return d.cmdHide(d.arg(r, 0), r.Cmd == "svc.hide")
 	case "auto":
+		if d.arg(r, 1) != "on" && d.arg(r, 1) != "off" {
+			return Response{Msg: "用法: auto <服务标识> on|off"}
+		}
 		return d.cmdAuto(d.arg(r, 0), d.arg(r, 1) == "on")
 	case "task.add":
 		return d.cmdAddTask(r)
@@ -959,6 +1195,8 @@ func (d *Daemon) dispatch(r Request) Response {
 		return d.cmdTune(r)
 	case "sched.check":
 		return d.cmdCheckEvery(r)
+	case "cond.check":
+		return d.cmdCondCheckEvery(r)
 	case "logs.cleanup":
 		return d.cmdCleanupLogsNow(r)
 	case "logs.cleanup.set":
@@ -988,16 +1226,20 @@ func (d *Daemon) dispatch(r Request) Response {
 		}
 		d.mu.Unlock()
 		d.saveState()
-		d.kick()
+		d.condKick()
 		return okMsg("已按请求导入旧版配置（未自动启动服务）")
 	case "reload":
 		if err := d.reloadConfigFromDisk(); err != nil {
 			return Response{Msg: err.Error()}
 		}
-		d.kick()
+		d.condKick()
 		return okMsg("已重新读取配置")
 	}
-	return Response{Msg: "未知命令: " + r.Cmd}
+	cmd := r.Cmd
+	if len([]rune(cmd)) > 64 {
+		cmd = string([]rune(cmd)[:64]) + "…"
+	}
+	return Response{Msg: "未知命令: " + cmd}
 }
 
 func (d *Daemon) reloadConfigFromDisk() error {
@@ -1020,10 +1262,10 @@ func (d *Daemon) reloadConfigFromDisk() error {
 	// 手改配置删掉的服务：进程还在跑时不清理登记——program 类服务
 	// 的 pidsOf 只认登记 PID，清掉登记就判“未运行”，重建同 ID 会
 	// 重复拉起；登记保留，进程退出后 pidsOf 自然判停。
-	removedRunning := map[string]bool{}
+	removedRunning := map[string]Service{}
 	for _, s := range d.snapshot().Services {
 		if c.service(s.ID) == nil && len(d.pidsOf(s)) > 0 {
-			removedRunning[s.ID] = true
+			removedRunning[s.ID] = s
 		}
 	}
 	d.logMu.Lock()
@@ -1050,12 +1292,25 @@ func (d *Daemon) reloadConfigFromDisk() error {
 		newIDs[s.ID] = true
 	}
 	for id := range oldIDs {
-		if !newIDs[id] && !removedRunning[id] {
+		if !newIDs[id] {
+			if svc, running := removedRunning[id]; running {
+				// 进程还在跑：登记保留，记入待清理表，进程
+				// 退出后 cleanupRemovedRunning 清残留。
+				if d.removedSvc == nil {
+					d.removedSvc = map[string]Service{}
+				}
+				d.removedSvc[id] = svc
+				continue
+			}
+			delete(d.removedSvc, id)
 			delete(d.desired, id)
 			delete(d.rst, id)
 			delete(d.procs, id)
 			delete(d.discovered, id)
 			delete(d.exits, id)
+			delete(d.alerts, id)
+			delete(d.portOwn, id)
+			d.forgetServiceFeatureStateLocked(id)
 			// G-P1-1/G-P2-5：与 cmdDelService 对称，children 与
 			// bootDone 也清掉。booting 同款：删掉的服务不再被监督，
 			// 在途拉起的标记也不留（markBootDone 还会再清一次）。
@@ -1064,10 +1319,65 @@ func (d *Daemon) reloadConfigFromDisk() error {
 			delete(d.booting, id)
 		}
 	}
+	// 手改配置改了条件/探活/身份的服务：与 svc.add 编辑同款，
+	// 按旧配置算的运行时标记失效（锁外做，reset 自己持 mu）。
+	type svcPair struct{ old, next Service }
+	var changed []svcPair
+	for _, s := range c.Services {
+		if o := old.service(s.ID); o != nil {
+			changed = append(changed, svcPair{*o, s})
+		}
+	}
+	// 手改配置删掉的任务：事件基线/tstate/解析错误去重记录清掉，
+	// 重建同 ID 不继承。正在执行的任务只清基线，tstate 留给
+	// finishTask 收尾（它会因配置里没这个任务而删掉）。
+	newTaskIDs := map[string]bool{}
+	for _, t := range c.Tasks {
+		newTaskIDs[t.ID] = true
+	}
+	var removedTasks []string
+	for _, t := range old.Tasks {
+		if !newTaskIDs[t.ID] {
+			removedTasks = append(removedTasks, t.ID)
+		}
+	}
+	// 手改配置改了触发/条件/启用的任务：与 task.add 编辑同款
+	// 清事件基线与待补跑，不拿旧基线判新触发。
+	type taskPair struct{ old, next Task }
+	var changedTasks []taskPair
+	for _, t := range c.Tasks {
+		if o := old.task(t.ID); o != nil {
+			changedTasks = append(changedTasks, taskPair{*o, t})
+		}
+	}
 	d.mu.Unlock()
+	for _, pr := range changed {
+		d.resetServiceFeatureStateOnEdit(pr.old, pr.next)
+	}
+	for _, pr := range changedTasks {
+		d.resetTaskFeatureStateOnEdit(pr.old, pr.next)
+	}
+	if len(removedTasks) > 0 {
+		d.mu.Lock()
+		for _, id := range removedTasks {
+			d.forgetTaskFeatureStateLocked(id)
+			if !d.running[id] {
+				delete(d.tstate, id)
+			}
+		}
+		d.mu.Unlock()
+		schedParseLoggedMu.Lock()
+		for _, id := range removedTasks {
+			delete(schedParseLogged, id)
+		}
+		schedParseLoggedMu.Unlock()
+	}
 	for id := range removedRunning {
 		d.lg.Printf("配置已删除服务 %s，但其进程仍在运行，已保留进程登记（重建同 ID 不会重复拉起）", id)
 	}
+	// 删除/重置对齐后的运行状态落盘：不落盘的话守护进程重启
+	// 会把 state 里已删服务的 desired/phase 恢复回来。
+	d.saveState()
 	for _, id := range addedAuto {
 		d.goBootStartWithRetry(id)
 	}
@@ -1117,6 +1427,93 @@ func validPortNumber(s string) bool {
 	return err == nil && n >= 1 && n <= 65535
 }
 
+// validateServiceFieldValues 服务字段级校验（svc.add 与
+// config.import 共用）：只验字段值本身，不验 exe/dir 在本机
+// 是否存在（导入的配置可能来自别的设备，存在性由 svc.add
+// 在本机保存时另验）。调参数字超限不在这里拒绝，仍按
+// clampServiceTuneFields 钳制（与加载/reload 一致）。
+func validateServiceFieldValues(s Service) error {
+	if s.Port < 0 || s.Port > 65535 {
+		return errors.New("端口范围为 0-65535")
+	}
+	if !validPanelURL(s.URL) {
+		return errors.New("面板地址填端口（如 9090）或 http(s):// 地址")
+	}
+	if !validIcon(s.Icon) {
+		return errors.New("不认识的图标: " + s.Icon)
+	}
+	// Name 含 NUL 会让 notifyApp 的 exec 直接拒绝传参，该服务
+	// 的崩溃/恢复/放弃通知永久发不出去；Name 含换行污染日志
+	// 行；Args/Env/StartCmd/StopCmd 不限量会把超大字段写进
+	// ayu.json，之后每次 report()/snapshot() 都深拷贝它们。
+	if hasControlRune(s.Name) || len([]rune(s.Name)) > 128 {
+		return errors.New("服务名不能含控制字符、长度不超过 128 个字符")
+	}
+	if err := checkStringList("启动参数", s.Args, 128, 4096); err != nil {
+		return err
+	}
+	if err := checkStringList("环境变量", s.Env, 128, 4096); err != nil {
+		return err
+	}
+	for _, e := range s.Env {
+		if err := checkEnvEntry(e); err != nil {
+			return err
+		}
+	}
+	if len([]rune(s.StartCmd)) > 16384 {
+		return errors.New("启动命令太长（不超过 16384 个字符）")
+	}
+	if len([]rune(s.StopCmd)) > 16384 {
+		return errors.New("停止命令太长（不超过 16384 个字符）")
+	}
+	if strings.Contains(s.Match, "\x00") {
+		return errors.New("Match 不能含 NUL 字符")
+	}
+	for _, f := range []struct {
+		name string
+		v    string
+		max  int
+	}{
+		{"程序路径", s.Exe, 4096},
+		{"工作目录", s.Dir, 4096},
+		{"日志路径", s.LogDir, 4096},
+		{"面板地址", s.URL, 2048},
+		{"Match", s.Match, 512},
+	} {
+		if len([]rune(f.v)) > f.max || hasControlRune(f.v) {
+			return errors.New(f.name + "太长或含控制字符")
+		}
+	}
+	switch strings.ToUpper(strings.TrimSpace(s.StopSignal)) {
+	case "", "TERM", "INT", "HUP", "QUIT":
+	default:
+		return errors.New("停止信号只能填 TERM、INT、HUP 或 QUIT")
+	}
+	if len([]rune(s.CondWifiSSID)) > 64 || hasControlRune(s.CondWifiSSID) {
+		return errors.New("WiFi 名称太长或含控制字符")
+	}
+	if s.Match != "" && strings.TrimSpace(s.Match) == "" {
+		return errors.New("Match 不能全是空白字符")
+	}
+	if s.Match != "" && len(s.Match) < 3 {
+		return errors.New("Match 太短（至少 3 个字符），太通用的串会误伤同名进程")
+	}
+	if s.Dir != "" && !filepath.IsAbs(s.Dir) {
+		return errors.New("工作目录要写绝对路径")
+	}
+	if s.LogDir != "" && !filepath.IsAbs(s.LogDir) {
+		return errors.New("日志路径要写绝对路径")
+	}
+	if s.StartCmd != "" {
+		if s.Exe != "" && !filepath.IsAbs(s.Exe) {
+			return errors.New("程序路径要写绝对路径")
+		}
+	} else if !filepath.IsAbs(s.Exe) {
+		return errors.New("程序路径要写绝对路径")
+	}
+	return validateServiceFeatures(s)
+}
+
 func (d *Daemon) cmdAddProgram(r Request) Response {
 	var s Service
 	if err := json.Unmarshal(r.Data, &s); err != nil {
@@ -1144,18 +1541,10 @@ func (d *Daemon) cmdAddProgram(r Request) Response {
 	// 新服务要求完整，编辑只校验这次给出的字段（没给的沿用旧值），
 	// 否则部分更新（只改 auto、只改 exe）会被没给的字段挡住。
 	merged := s
-	if oldSvc, hasOld := d.svcByID(s.ID); hasOld {
+	oldSvc, hasOld := d.svcByID(s.ID)
+	if hasOld {
 		merged = oldSvc
 		applyServiceFields(&merged, s, present)
-	}
-	if merged.Port < 0 || merged.Port > 65535 {
-		return Response{Msg: "端口范围为 0-65535"}
-	}
-	if !validPanelURL(merged.URL) {
-		return Response{Msg: "面板地址填端口（如 9090）或 http(s):// 地址"}
-	}
-	if !validIcon(merged.Icon) {
-		return Response{Msg: "不认识的图标: " + merged.Icon}
 	}
 	if !validID(s.ID) {
 		return Response{Msg: "标识只能用小写字母、数字、- 和 _"}
@@ -1163,61 +1552,10 @@ func (d *Daemon) cmdAddProgram(r Request) Response {
 	if merged.Name == "" {
 		merged.Name = s.ID
 	}
-	// 字段级校验：Name 含 NUL 会让 notifyApp 的 exec 直接拒绝传参，
-	// 该服务的崩溃/恢复/放弃通知永久发不出去；Name 含换行污染日志行；
-	// Args/Env/StartCmd/StopCmd 不限量会把超大字段写进 ayu.json，
-	// 之后每次 report()/snapshot() 都深拷贝它们。
-	if hasControlRune(merged.Name) || len([]rune(merged.Name)) > 128 {
-		return Response{Msg: "服务名不能含控制字符、长度不超过 128 个字符"}
-	}
-	if err := checkStringList("启动参数", merged.Args, 128, 4096); err != nil {
+	if err := validateServiceFieldValues(merged); err != nil {
 		return Response{Msg: err.Error()}
 	}
-	if err := checkStringList("环境变量", merged.Env, 128, 4096); err != nil {
-		return Response{Msg: err.Error()}
-	}
-	// 环境变量只做条数/长度校验不够：没 "=" 或键里带空白的条目进
-	// 了 childEnv 会被静默丢掉，服务拿到的环境与登记的不一致。
-	// 与 validTune（svc.tune）同一段 KEY=VALUE 校验。
-	for _, e := range merged.Env {
-		if err := checkEnvEntry(e); err != nil {
-			return Response{Msg: err.Error()}
-		}
-	}
-	if len([]rune(merged.StartCmd)) > 16384 {
-		return Response{Msg: "启动命令太长（不超过 16384 个字符）"}
-	}
-	if len([]rune(merged.StopCmd)) > 16384 {
-		return Response{Msg: "停止命令太长（不超过 16384 个字符）"}
-	}
-	if strings.Contains(merged.Match, "\x00") {
-		return Response{Msg: "Match 不能含 NUL 字符"}
-	}
-	if merged.Match != "" && strings.TrimSpace(merged.Match) == "" {
-		return Response{Msg: "Match 不能全是空白字符"}
-	}
-	if merged.Match != "" && len(merged.Match) < 3 {
-		return Response{Msg: "Match 太短（至少 3 个字符），太通用的串会误伤同名进程"}
-	}
-	if merged.Dir != "" && !filepath.IsAbs(merged.Dir) {
-		return Response{Msg: "工作目录要写绝对路径"}
-	}
-	// 1.0.118：日志目录也只认绝对路径，相对路径会落到守护进程
-	// 当前工作目录，日志就找不到了（正是用户报的问题）。
-	// 1.0.119：填 .log 文件路径也一样，只认绝对路径。
-	if merged.LogDir != "" && !filepath.IsAbs(merged.LogDir) {
-		return Response{Msg: "日志路径要写绝对路径"}
-	}
-	if merged.StartCmd != "" {
-		// 填了启动命令就走 shell -c，不用程序路径：exe 只要求
-		// 是绝对路径或为空，不校验文件存在。
-		if merged.Exe != "" && !filepath.IsAbs(merged.Exe) {
-			return Response{Msg: "程序路径要写绝对路径"}
-		}
-	} else {
-		if !filepath.IsAbs(merged.Exe) {
-			return Response{Msg: "程序路径要写绝对路径"}
-		}
+	if merged.StartCmd == "" {
 		if fi, err := os.Stat(merged.Exe); err != nil || fi.IsDir() {
 			return Response{Msg: "找不到程序文件: " + merged.Exe}
 		}
@@ -1239,7 +1577,37 @@ func (d *Daemon) cmdAddProgram(r Request) Response {
 	// 超限值若被拒绝会导致该服务永远编辑不了；钳制与加载/reload
 	// 行为一致）。不钳制的话，BackoffMaxSec=10^10 这类值会在活的
 	// 守护进程上把 time.Duration 乘法溢出成负数，退避/停止等待当场失效。
+	// 依赖关系在合并后的整份配置上校验：依赖不存在/循环直接拒绝保存。
+	{
+		cfg := d.snapshot()
+		replaced := false
+		for i := range cfg.Services {
+			if cfg.Services[i].ID == merged.ID {
+				cfg.Services[i] = merged
+				replaced = true
+			}
+		}
+		if !replaced {
+			cfg.Services = append(cfg.Services, merged)
+		}
+		if err := validateDependsOn(cfg); err != nil {
+			return Response{Msg: err.Error()}
+		}
+	}
 	clampServiceTuneFields(&merged)
+	// 保存条件规则即启用（1.0.200），但只认条件值真变化
+	// （或新建服务）：App 表单每次发全量字段，只改名字等无关
+	// 编辑带着同值条件字段，不能把手动关禁用的规则又启用。
+	// 比较新旧条件值，值变才清 CondDisabled。
+	condChanged := !hasOld ||
+		oldSvc.CondCharging != merged.CondCharging ||
+		oldSvc.CondWifiSSID != merged.CondWifiSSID ||
+		oldSvc.CondTimeStart != merged.CondTimeStart ||
+		oldSvc.CondTimeEnd != merged.CondTimeEnd
+	enableRule := merged.hasConditions() && condChanged
+	if enableRule {
+		merged.CondDisabled = false
+	}
 	// 校验通过的合并值写回请求，供下面的 mutate 用（Dir 的默认值、
 	// Name 的默认值都在这里定）。
 	s = merged
@@ -1249,6 +1617,9 @@ func (d *Daemon) cmdAddProgram(r Request) Response {
 				return fmt.Errorf("标识 %s 已被其他类型服务占用", s.ID)
 			}
 			applyServiceFields(old, s, present)
+			if enableRule {
+				old.CondDisabled = false
+			}
 			return nil
 		}
 		// 新服务：没给的字段按 CLI 文档默认值补（restart/log 默认开），
@@ -1262,6 +1633,33 @@ func (d *Daemon) cmdAddProgram(r Request) Response {
 		c.Services = append(c.Services, s)
 		return nil
 	})
+	if err == nil && hasOld {
+		// 编辑后按改动失效旧运行时标记（条件/探活/身份），
+		// 免得旧 phase/healthOK/discovered 继续生效。
+		d.resetServiceFeatureStateOnEdit(oldSvc, merged)
+	}
+	if err == nil && enableRule {
+		// 清手动停抑制（改条件值重存时 reset 不清 phase）、记
+		// desired、立即评估，不必再手动开一次开关。
+		f := d.features()
+		d.mu.Lock()
+		if f.phase[s.ID] == phaseSuppressed {
+			delete(f.phase, s.ID)
+		}
+		delete(f.appSuppress, s.ID)
+		// 清条件基线：改条件值重存时 condPrev 还是旧的满足，
+		// 不清的话评估无翻转、保存即启用却不启动，要等条件
+		// 翻转一轮才拉起。清掉后首评即按当前条件动作。
+		delete(f.condPrev, s.ID)
+		delete(f.condKnown, s.ID)
+		delete(f.condFailKind, s.ID)
+		delete(f.condCandidate, s.ID)
+		delete(f.condCandCount, s.ID)
+		delete(f.condCandAt, s.ID)
+		d.mu.Unlock()
+		d.markDesired(s.ID, true)
+		d.condKick()
+	}
 	return result("已保存 "+s.Name, err)
 }
 
@@ -1282,6 +1680,7 @@ func applyServiceFields(old *Service, s Service, present map[string]json.RawMess
 	set("start_cmd", func() { old.StartCmd = s.StartCmd })
 	set("stop_cmd", func() { old.StopCmd = s.StopCmd })
 	set("icon", func() { old.Icon = s.Icon })
+	set("group", func() { old.Group = s.Group })
 	set("port", func() { old.Port = s.Port })
 	set("url", func() { old.URL = s.URL })
 	set("match", func() { old.Match = s.Match })
@@ -1296,6 +1695,20 @@ func applyServiceFields(old *Service, s Service, present map[string]json.RawMess
 	set("start_delay_sec", func() { old.StartDelaySec = s.StartDelaySec })
 	set("env", func() { old.Env = s.Env })
 	set("log_dir", func() { old.LogDir = s.LogDir })
+	set("app_package", func() { old.AppPackage = s.AppPackage })
+	set("app_background", func() { old.AppBackground = s.AppBackground })
+	set("app_bg_mode", func() { old.AppBgMode = s.AppBgMode })
+	set("app_service_class", func() { old.AppServiceClass = s.AppServiceClass })
+	set("health_kind", func() { old.HealthKind = s.HealthKind })
+	set("health_target", func() { old.HealthTarget = s.HealthTarget })
+	set("health_interval_sec", func() { old.HealthIntervalSec = s.HealthIntervalSec })
+	set("health_fail_limit", func() { old.HealthFailLimit = s.HealthFailLimit })
+	set("start_after_unlock", func() { old.StartAfterUnlock = s.StartAfterUnlock })
+	set("depends_on", func() { old.DependsOn = s.DependsOn })
+	set("cond_charging", func() { old.CondCharging = s.CondCharging })
+	set("cond_wifi_ssid", func() { old.CondWifiSSID = s.CondWifiSSID })
+	set("cond_time_start", func() { old.CondTimeStart = s.CondTimeStart })
+	set("cond_time_end", func() { old.CondTimeEnd = s.CondTimeEnd })
 	// log_dir 也走 svc.add 的 UPSERT（1.0.118 起 App 表单可填）：
 	// logs.service 仍可改它，两条路都写同一个字段。
 }
@@ -1312,6 +1725,13 @@ func (d *Daemon) cmdDelService(id string) Response {
 		out := c.Services[:0]
 		for _, x := range c.Services {
 			if x.ID != id {
+				// 下级依赖指向已删服务的一并清掉并落盘：
+				// 留着的话下级永远等一个不存在的依赖
+				// （dependencyReady 对不存在依赖放行，但
+				// 配置里残留、重建同 ID 又会被误认依赖）。
+				if x.DependsOn == id {
+					x.DependsOn = ""
+				}
 				out = append(out, x)
 			}
 		}
@@ -1332,8 +1752,17 @@ func (d *Daemon) cmdDelService(id string) Response {
 	delete(d.children, id)
 	delete(d.bootDone, id)
 	delete(d.booting, id)
+	// 新功能标记与端口归属缓存一并清：不清的话重建同 ID 服务会
+	// 继承旧 phase/探活计数，
+	// 条件满足也不启动，或被旧 pending 残留复活。
+	d.forgetServiceFeatureStateLocked(id)
+	delete(d.portOwn, id)
+	delete(d.pidsNeg, id)
+	delete(d.removedSvc, id)
 	d.mu.Unlock()
 	d.saveState()
+	// 依赖已清的下级等门复核立即跑，不等兜底。
+	d.condKick()
 	return result("已删除 "+s.Name+"（文件没有动）", err)
 }
 
@@ -1401,6 +1830,10 @@ func (d *Daemon) cmdHide(id string, hide bool) Response {
 		return Response{Msg: "没有这个服务: " + id}
 	}
 	if hide {
+		// 与手动 stop 同款：先记抑制再停，堵住停止等待期间
+		// 条件翻转把服务又拉起的窗口；隐藏后 featureTick 跳过
+		// 该服务，恢复显示后抑制仍在，直到手动启动/改条件值重存。
+		d.noteManualStop(id)
 		if m, err := d.stopSvc(id); err != nil {
 			return result(m, err)
 		}
@@ -1609,6 +2042,59 @@ func (d *Daemon) cmdCheckEvery(r Request) Response {
 	return result(fmt.Sprintf("后台检查间隔已设为 %d 秒（任务仍然是到点就执行，这只是兜底校对的最长间隔）", n), merr)
 }
 
+// cmdCondCheckEvery 旧条件检查间隔命令（兼容保留）：1.0.201
+// 事件驱动后条件评估由环境事件触发、固定兜底节奏，不再可调；
+// 旧客户端发来只回说明，不写配置。
+func (d *Daemon) cmdCondCheckEvery(r Request) Response {
+	return okMsg("条件评估已改事件触发，不再设置检查间隔")
+}
+
+// envLoopExited 环境事件某一路 loop 退出（非主动 close）时
+// 清对应 env 标志、记一行日志并唤醒主循环：标志不清的话
+// condFallbackLocked 还按事件驱动给 5 分钟兜底，那类条件
+// 实际已无事件源、翻转要等 5 分钟才被发现。清掉后兜底
+// 降级为 15 秒评估生效。
+func (d *Daemon) envLoopExited(kind string) {
+	d.mu.Lock()
+	changed := false
+	switch kind {
+	case "wifi":
+		changed = d.envWifiOn
+		d.envWifiOn = false
+	case "charge":
+		changed = d.envChargeOn
+		d.envChargeOn = false
+	case "unlock":
+		changed = d.envUnlockOn
+		d.envUnlockOn = false
+	}
+	d.mu.Unlock()
+	if changed {
+		d.lg.Printf("环境事件监听 %s 已退出，该类条件沿用兜底评估", kind)
+	}
+	d.condKick()
+}
+
+// rebuildUninstallWatcher 复核不通过后重建卸载看门：旧
+// watcher 发信号后 loop 已退出，关掉换新的继续盯父目录。
+func (d *Daemon) rebuildUninstallWatcher() error {
+	d.mu.Lock()
+	old := d.uninstallWatcher
+	d.uninstallWatcher = nil
+	d.mu.Unlock()
+	if old != nil {
+		old.Close()
+	}
+	w, err := newUninstallWatcher(uninstallAppDataParentDir, d.uninstallCh)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	d.uninstallWatcher = w
+	d.mu.Unlock()
+	return nil
+}
+
 // mainLoop 是 runMainLoop 的外壳：panic 后带退避重进，不让一次偶发
 // panic（如 /proc 解析越界）把监督与调度静默全停；退避从 1 秒指数
 // 涨到 30 秒封顶，避免热循环。ctx 取消时正常退出，不再重进。
@@ -1653,12 +2139,32 @@ func (d *Daemon) runMainLoop(ctx context.Context) {
 	} else {
 		defer events.close()
 	}
+	// 环境事件源按类记录；主循环 panic 重进时先清上一轮标记，
+	// 本轮建不起来就不能再按事件驱动拉长兜底。
+	d.mu.Lock()
+	d.envWifiOn, d.envChargeOn, d.envUnlockOn = false, false, false
+	d.mu.Unlock()
+	envEv, envErr := newEnvEvents(d.envKick, d.envLoopExited)
+	if envErr != nil {
+		d.lg.Printf("环境事件监听不可用，条件沿用兜底评估: %v", envErr)
+	} else {
+		defer func() {
+			envEv.close()
+			d.mu.Lock()
+			d.envWifiOn, d.envChargeOn, d.envUnlockOn = false, false, false
+			d.mu.Unlock()
+		}()
+		d.mu.Lock()
+		d.envWifiOn, d.envChargeOn, d.envUnlockOn = envEv.flags()
+		d.mu.Unlock()
+		if len(envEv.failed) > 0 {
+			d.lg.Printf("环境事件监听部分不可用（%s），缺失类条件沿用兜底评估", envEv.describe())
+		}
+	}
 	alarm, alarmErr := newWakeAlarm(d.onWakeAlarm)
 	if alarmErr != nil {
 		d.lg.Printf("定时任务在息屏时可能延迟到下次亮屏: %v", alarmErr)
 		d.setAlarmDead(true)
-	} else {
-		d.lg.Printf("%s", alarm.describe())
 	}
 	// 闹钟的 close 由这里统一管：重建时旧闹钟（已死）先 close 掉再换
 	// 新，避免 defer 只关最初那一个、重建的闹钟泄漏 fd。
@@ -1676,7 +2182,6 @@ func (d *Daemon) runMainLoop(ctx context.Context) {
 			d.setAlarmDead(true)
 			return nil
 		}
-		d.lg.Printf("唤醒闹钟已重建: %s", na.describe())
 		d.setAlarmDead(false)
 		return na
 	}
@@ -1704,6 +2209,7 @@ func (d *Daemon) runMainLoop(ctx context.Context) {
 			d.refreshProcessEvents(events)
 			nextSup = d.nextSupervision(retry)
 		}
+		d.featureTick(now)
 		next, taskNext := d.schedStep(now)
 		if alarm != nil {
 			// Wake the device for the next task only. Supervision and
@@ -1735,6 +2241,13 @@ func (d *Daemon) runMainLoop(ctx context.Context) {
 		if nextSup.Before(next) {
 			next = nextSup
 		}
+		// 新功能（探活/条件/等门）需要更勤的醒来节奏时缩短等待；
+		// 定时器不拿唤醒锁，息屏挂起时自然停，不新增唤醒。
+		if fw := d.nextFeatureWait(); fw > 0 {
+			if ft := now.Add(fw); ft.Before(next) {
+				next = ft
+			}
+		}
 		wait := time.Until(next)
 		if wait < 200*time.Millisecond {
 			wait = 200 * time.Millisecond
@@ -1755,8 +2268,17 @@ func (d *Daemon) runMainLoop(ctx context.Context) {
 			// 信号只是提示，清理前复核：DE 与 CE 数据目录都在
 			// （如开机未解锁的瞬时状态）就不清理，继续监督。
 			if !isAppDataDirGone() {
-				d.lg.Printf("卸载看门信号复核未通过（App 数据目录还在），忽略")
-				continue
+				// 复核不通过：旧 watcher 已因发信号退出
+				// loop，不重建的话之后真卸载再无信号。
+				d.lg.Printf("卸载看门信号复核未通过（App 数据目录还在），重建看门")
+				if err := d.rebuildUninstallWatcher(); err != nil {
+					d.lg.Printf("卸载看门重建失败（App 卸载后需手动清理）: %v", err)
+					continue
+				}
+				if !isAppDataDirGone() {
+					continue
+				}
+				// 重建窗口里真卸载了：落到下面清理。
 			}
 			// App 已卸载：清理在主循环里同步做（与 superviseOnce
 			// 同一个 goroutine，不和监督抢跑；不新增唤醒、不改
@@ -1827,7 +2349,7 @@ func samePIDSet(a, b []int) bool {
 // cachedPortUp 用归属缓存判定端口是否“为该服务而通”。命中时返回
 // (结论, true)，不扫 fd；没命中返回 (false, false)，调用方负责扫一次
 // 再定。/proc/net 里看不到 LISTEN（监听者在别的网络命名空间）时回落
-// 到拨号，与 portUpFor 的回落一致。
+// 到拨号。
 func (d *Daemon) cachedPortUp(s Service, expanded []int) (bool, bool) {
 	d.mu.Lock()
 	e, ok := d.portOwn[s.ID]
@@ -1842,7 +2364,7 @@ func (d *Daemon) cachedPortUp(s Service, expanded []int) (bool, bool) {
 }
 
 // attributePort 用一次扫描的结果给服务定归属并写缓存。r 是
-// scanPortHolders 对该端口的结果；归属判定与 portUpFor 一致（G-P1-2）。
+// scanPortHolders 对该端口的结果（G-P1-2）。
 func (d *Daemon) attributePort(s Service, expanded []int, r portHoldersResult) bool {
 	held := false
 	if r.anyListen {
@@ -1871,7 +2393,7 @@ func (d *Daemon) attributePort(s Service, expanded []int, r portHoldersResult) b
 
 func (d *Daemon) report() Report {
 	cfg := d.snapshot()
-	rep := Report{Version: version, StorageLayout: cfg.StorageLayout, RuntimeDir: filepath.Dir(d.paths.StateFile()), StorageDir: cfg.StorageDir, ConfigPath: d.paths.ConfigFile(), Root: d.paths.Root, LogDir: cfg.LogDir, LogRoot: effectiveLogRoot(d.paths, cfg), CheckSec: int(cfg.checkEvery().Seconds())}
+	rep := Report{Version: version, StorageLayout: cfg.StorageLayout, RuntimeDir: filepath.Dir(d.paths.StateFile()), StorageDir: cfg.StorageDir, ConfigPath: d.paths.ConfigFile(), Root: d.paths.Root, LogDir: cfg.LogDir, LogRoot: effectiveLogRoot(d.paths, cfg), CheckSec: int(cfg.checkEvery().Seconds()), CondCheckSec: int(condFallbackEvery.Seconds())}
 	// 守护进程自身的 PID 与常驻内存（1.0.73 起，顶栏副标题要显示它；读不到就留 0）。
 	rep.DaemonPid = os.Getpid()
 	if rss, ok := readProcRSS(os.Getpid()); ok {
@@ -1895,6 +2417,17 @@ func (d *Daemon) report() Report {
 	// 组展开每份报告只算一次（G-P2-6/O-1）：各服务的 pidsOf 与
 	// servicePIDsFrom 共用这份按 PID 记忆化的 pidsInGroup 结果。
 	groups := groupCache{}
+	// 包名扫描每份报告只扫一次：全部应用服务共用一份快照，
+	// 不再每个应用服务（及依赖判定）各全扫一遍 /proc。
+	var appPkgs []string
+	for _, s := range cfg.Services {
+		if s.Kind == "app" {
+			if pkg := appPkgOf(s); pkg != "" {
+				appPkgs = append(appPkgs, pkg)
+			}
+		}
+	}
+	appFound := scanAppPackages(appPkgs)
 	// 待（重）认领端口的服务：下标 + 服务 + 展开后的进程号集合。
 	// 循环里只做缓存命中判定，缺失的统一记下来、循环外一次扫完再填，
 	// 不再一个端口扫一次（2.1.33）。
@@ -1907,15 +2440,22 @@ func (d *Daemon) report() Report {
 	for _, s := range cfg.Services {
 		st := SvcStatus{
 			ID: s.ID, Name: s.Name, Kind: s.Kind, Dir: s.Dir, Exe: s.Exe, Args: quoteArgs(s.Args),
-			StartCmd: s.StartCmd, StopCmd: s.StopCmd, Icon: s.Icon,
+			StartCmd: s.StartCmd, StopCmd: s.StopCmd, Icon: s.Icon, Group: s.Group,
 			LogDir: s.LogDir, LogPath: serviceLogPath(d.paths, cfg, s),
 			URL: s.URL, Match: s.Match,
 			Port: s.Port, Auto: s.Auto, Hidden: s.Hidden, Restart: s.Restart, Log: s.Log,
 			MaxRestarts: s.MaxRestarts, BackoffMaxSec: s.BackoffMaxSec, StableSec: s.StableSec, StopTimeoutSec: s.StopTimeoutSec,
 			StopSignal: s.StopSignal, StartDelaySec: s.StartDelaySec, Env: s.Env,
+			AppPackage: s.AppPackage, AppBackground: s.AppBackground, AppBgMode: s.AppBgMode, AppServiceClass: s.AppServiceClass,
+			HealthKind: s.HealthKind, HealthTarget: s.HealthTarget,
+			HealthIntervalSec: s.HealthIntervalSec, HealthFailLimit: s.HealthFailLimit,
+			StartAfterUnlock: s.StartAfterUnlock, DependsOn: s.DependsOn,
+			CondCharging: s.CondCharging, CondWifiSSID: s.CondWifiSSID,
+			CondTimeStart: s.CondTimeStart, CondTimeEnd: s.CondTimeEnd, CondDisabled: s.CondDisabled,
 		}
-		pids := d.pidsOf(s, groups)
+		pids := d.pidsOfWithApp(s, groups, appFound)
 		st.Running = len(pids) > 0
+		st.Waiting = d.waitingReasonWithApp(s, st.Running, appFound)
 		st.PIDs = pids
 		if st.Running {
 			// app 多进程时 pids 顺序是 /proc 遍历顺序：取多个 PID 里

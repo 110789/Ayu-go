@@ -41,6 +41,7 @@ func procExists(pid int) bool {
 func (d *Daemon) clearTaskProc(id string) {
 	d.mu.Lock()
 	delete(d.taskProcs, id)
+	delete(d.taskProcStarts, id)
 	d.mu.Unlock()
 }
 
@@ -52,6 +53,11 @@ func (d *Daemon) killRunningTasks() {
 	d.mu.Lock()
 	procs := make(map[string]int, len(d.taskProcs))
 	for id, pid := range d.taskProcs {
+		// 登记 PID 验 starttime：PID 已被复用给无关进程时
+		// 不杀（starttime 对不上说明登记的任务早已退出）。
+		if start := d.taskProcStarts[id]; start != "" && !procAlive(pid, start) {
+			continue
+		}
 		procs[id] = pid
 	}
 	d.mu.Unlock()
@@ -149,22 +155,30 @@ func (d *Daemon) freshServicePIDs(s Service) []int {
 		}
 	}
 	d.mu.Lock()
-	var recorded []int
+	var recorded []procInfo
 	if pi, ok := d.procs[s.ID]; ok {
-		recorded = append(recorded, pi.PID)
+		recorded = append(recorded, pi)
 	}
 	if pi, ok := d.children[s.ID]; ok {
-		recorded = append(recorded, pi.PID)
+		recorded = append(recorded, pi)
 	}
-	for _, pi := range d.discovered[s.ID] {
-		recorded = append(recorded, pi.PID)
-	}
+	recorded = append(recorded, d.discovered[s.ID]...)
 	d.mu.Unlock()
-	add(recorded...)
-	// 登记的直系子进程是 Setsid 组首：双 fork 守护化后组里还有活
-	// 进程的，一并算残留。
-	for _, pid := range recorded {
-		add(pidsInGroup(pid)...)
+	// 登记 PID 验 starttime：PID 复用给无关进程时不算残留、
+	// 不按组扩（组首已是别人的）。验活通过的直系子进程是
+	// Setsid 组首，双 fork 守护化后组里活进程一并算残留。
+	for _, pi := range recorded {
+		if procAlive(pi.PID, pi.Start) {
+			add(pi.PID)
+			add(pidsInGroup(pi.PID)...)
+		}
+	}
+	// 应用服务按包名扫：启动命令早已退出、登记 PID 对不上
+	// 应用进程时，包名进程才是残留本体。
+	if s.Kind == "app" {
+		if pkg := appPkgOf(s); pkg != "" {
+			add(scanAppPackage(pkg)...)
+		}
 	}
 	if s.Match != "" {
 		add(scanCmdline(s.Match)...)
@@ -236,7 +250,11 @@ func (d *Daemon) killResidualServicePIDs() []int {
 	d.mu.Lock()
 	leaders := map[int]bool{}
 	for _, pi := range d.children {
-		leaders[pi.PID] = true
+		// 组杀只认 starttime 验活通过的登记组首，PID 复用
+		// 的无关组不整组误杀（单个 PID 若在 targets 里仍杀）。
+		if procAlive(pi.PID, pi.Start) {
+			leaders[pi.PID] = true
+		}
 	}
 	d.mu.Unlock()
 	for _, pid := range targets {

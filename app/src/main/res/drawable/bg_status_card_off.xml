@@ -20,10 +20,4 @@
             <corners android:radius="20dp" />
         </shape>
     </item>
-    <item>
-        <shape android:shape="rectangle">
-            <gradient android:type="linear" android:angle="90" android:startColor="@color/glass_edge_bottom" android:centerColor="#00000000" android:endColor="#00000000" android:centerY="0.14" />
-            <corners android:radius="20dp" />
-        </shape>
-    </item>
 </layer-list>

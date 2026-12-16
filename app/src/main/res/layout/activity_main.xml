@@ -2,9 +2,8 @@
 <!-- 1.0.138：KSU 结构 + Ayu-go 玻璃表面。
      四页：主页(0) / 服务(1) / 定时任务(2) / 设置(3)。
      背景是原有的纵向渐变底（windowBackground=@drawable/bg_gradient）+ 漂移光斑，
-     卡片全是静态磨砂玻璃（bg_glass_card，半透明填充 + 顶光 + 斜向反光，elevation 0，
-     不做逐帧实时采样）；绿状态卡是磨砂绿（bg_status_card_green）；底部导航是
-     原有的半透明磨砂胶囊（bg_nav_container）。预览图只定布局和间距。 -->
+     卡片是实底（bg_glass_card，浅色纯白/深色深灰 + 深色高光层，elevation 0）；
+     绿状态卡 bg_status_card_green；底部导航胶囊 bg_nav_container。 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
@@ -41,14 +40,17 @@
             android:paddingTop="16dp"
             android:paddingBottom="168dp">
 
-            <!-- 主页：只放实时状态（1.0.138 起新页；服务列表搬到服务页） -->
+            <!-- 主页（1.0.210 严格照用户截图）：标题、渐变淡绿状态卡
+                 （守护运行中 + 版本 PID + 已运行/内存占用 +
+                 右下大对勾圆环）、异常提醒（只在异常时出现）、两张数量卡
+                 （绿立方体/蓝日历 + 右侧淡色圆底大图标，点卡跳页）、接下来
+                 （最近两个任务时间在前）、查看日志/GitHub。 -->
             <LinearLayout
                 android:id="@+id/page_home"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical">
 
-                <!-- TopAppBar：标题 + 右侧刷新 -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -56,22 +58,19 @@
                     android:orientation="horizontal">
 
                     <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Ayu-go"
-                        android:textSize="22sp"
-                        android:textStyle="bold"
-                        android:textColor="@color/text_primary" />
-
-                    <View
                         android:layout_width="0dp"
-                        android:layout_height="1dp"
-                        android:layout_weight="1" />
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Ayu-go"
+                        android:fontFamily="sans-serif-medium"
+                        android:letterSpacing="0.01"
+                        android:textSize="26sp"
+                        android:textColor="@color/text_primary" />
 
                 </LinearLayout>
 
-                <!-- 绿色状态卡（KSU 式）：左上大字 + 版本，左下 PID，右下角大勾圆圈切出卡外。
-                     在跑是磨砂绿（bg_status_card_green），没在跑是灰玻璃（bg_status_card_off）。 -->
+                <!-- 状态卡：守护状态、版本、PID、运行时长、内存占用。
+                     右下角大对勾圆环半出界，只在守护运行时显示（1.0.207 起）。 -->
                 <FrameLayout
                     android:id="@+id/ksu_status_card"
                     android:layout_width="match_parent"
@@ -80,270 +79,313 @@
                     android:background="@drawable/bg_status_card_off"
                     android:clipToOutline="true">
 
-                    <com.ayugo.manager.RingView
-                        android:id="@+id/status_ring"
-                        android:layout_width="100dp"
-                        android:layout_height="100dp"
-                        android:layout_gravity="bottom|end"
-                        android:layout_marginEnd="-23dp"
-                        android:layout_marginBottom="-35dp"
-                        android:visibility="gone" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="20dp">
-
-                        <TextView
-                            android:id="@+id/ksu_status_title"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="守护进程"
-                            android:textSize="22sp"
-                            android:textStyle="bold"
-                            android:textColor="@color/status_card_text" />
-
-                        <TextView
-                            android:id="@+id/home_status_version"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:text="守护进程 2.1.34"
-                            android:textSize="15sp"
-                            android:textColor="@color/status_card_text"
-                            android:visibility="gone" />
-
-                        <TextView
-                            android:id="@+id/ksu_status_sub"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:text="正在连接守护进程…"
-                            android:textSize="14sp"
-                            android:textColor="@color/status_card_text" />
-
-                        <TextView
-                            android:id="@+id/home_status_pid"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="24dp"
-                            android:text="PID 4281"
-                            android:textSize="16sp"
-                            android:textColor="@color/status_card_text"
-                            android:visibility="gone" />
-                    </LinearLayout>
-                </FrameLayout>
-
-                <!-- 信息卡：四行实时状态（点服务/定时任务行跳页）。 -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_glass_card"
-                    android:elevation="0dp"
                     android:orientation="vertical"
                     android:padding="20dp">
 
                     <LinearLayout
-                        android:id="@+id/home_svc_row"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:clickable="true"
-                        android:focusable="true"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingTop="10dp"
-                        android:paddingBottom="10dp">
-
-                        <ImageView
-                            android:layout_width="24dp"
-                            android:layout_height="24dp"
-                            android:contentDescription="@null"
-                            android:src="@drawable/ic_server_stack"
-                            android:tint="@color/text_primary" />
+                        android:orientation="horizontal">
 
                         <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:layout_marginStart="12dp"
                             android:orientation="vertical">
 
                             <TextView
+                                android:id="@+id/ksu_status_title"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="服务"
-                                android:textSize="15sp"
+                                android:text="守护进程"
+                                android:textSize="23sp"
                                 android:textStyle="bold"
-                                android:textColor="@color/text_primary" />
+                                android:textColor="@color/status_card_text" />
 
                             <TextView
-                                android:id="@+id/home_svc_value"
+                                android:id="@+id/home_status_version"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:text="—"
-                                android:textSize="13sp"
-                                android:textColor="@color/text_secondary" />
-                        </LinearLayout>
-
-                        <!-- 1.0.143：未运行警示药丸（M>0 才显示，点它跳服务页并筛出未运行）；
-                             1.0.156：行尾的 > 已去掉（用户不要）。 -->
-                        <TextView
-                            android:id="@+id/home_svc_stopped_pill"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:background="@drawable/bg_pill_warn"
-                            android:paddingStart="10dp"
-                            android:paddingEnd="10dp"
-                            android:paddingTop="4dp"
-                            android:paddingBottom="4dp"
-                            android:text="1 未运行"
-                            android:textSize="13sp"
-                            android:textColor="@color/pill_warn_text"
-                            android:visibility="gone" />
-                    </LinearLayout>
-
-
-                    <LinearLayout
-                        android:id="@+id/home_task_row"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingTop="10dp"
-                        android:paddingBottom="10dp">
-
-                        <ImageView
-                            android:layout_width="24dp"
-                            android:layout_height="24dp"
-                            android:contentDescription="@null"
-                            android:src="@drawable/ic_clock"
-                            android:tint="@color/text_primary" />
-
-                        <LinearLayout
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:layout_marginStart="12dp"
-                            android:orientation="vertical">
+                                android:layout_marginTop="4dp"
+                                android:text="版本 —"
+                                android:textSize="14sp"
+                                android:textColor="@color/status_version_text"
+                                android:visibility="gone" />
 
                             <TextView
+                                android:id="@+id/ksu_status_sub"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="定时任务"
+                                android:layout_marginTop="4dp"
+                                android:text="正在连接守护进程…"
                                 android:textSize="15sp"
-                                android:textStyle="bold"
-                                android:textColor="@color/text_primary" />
-
-                            <TextView
-                                android:id="@+id/home_task_value"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:text="—"
-                                android:textSize="13sp"
-                                android:textColor="@color/text_secondary" />
+                                android:textColor="@color/status_card_text" />
                         </LinearLayout>
                     </LinearLayout>
 
 
                     <LinearLayout
+                        android:id="@+id/home_status_metrics"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
+                        android:layout_marginTop="18dp"
                         android:orientation="horizontal"
-                        android:paddingTop="10dp"
-                        android:paddingBottom="10dp">
-
-                        <ImageView
-                            android:layout_width="24dp"
-                            android:layout_height="24dp"
-                            android:contentDescription="@null"
-                            android:src="@drawable/ic_pulse"
-                            android:tint="@color/text_primary" />
+                        android:visibility="gone">
 
                         <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:layout_marginStart="12dp"
+                            android:layout_weight="0.60"
                             android:orientation="vertical">
 
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="运行时长"
-                                android:textSize="15sp"
-                                android:textStyle="bold"
-                                android:textColor="@color/text_primary" />
+                                android:text="已运行"
+                                android:textSize="14sp"
+                                android:textColor="@color/status_version_text" />
 
                             <TextView
                                 android:id="@+id/home_uptime_value"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
+                                android:layout_marginTop="3dp"
                                 android:text="—"
-                                android:textSize="13sp"
-                                android:textColor="@color/text_secondary" />
+                                android:textSize="16sp"
+                                android:textStyle="bold"
+                                android:textColor="@color/status_card_text" />
                         </LinearLayout>
-                    </LinearLayout>
-
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingTop="10dp"
-                        android:paddingBottom="10dp">
-
-                        <ImageView
-                            android:layout_width="24dp"
-                            android:layout_height="24dp"
-                            android:contentDescription="@null"
-                            android:src="@drawable/ic_memory"
-                            android:tint="@color/text_primary" />
 
                         <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:layout_marginStart="12dp"
+                            android:layout_weight="1.40"
                             android:orientation="vertical">
 
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="内存"
-                                android:textSize="15sp"
-                                android:textStyle="bold"
-                                android:textColor="@color/text_primary" />
+                                android:text="内存占用"
+                                android:textSize="14sp"
+                                android:textColor="@color/status_version_text" />
 
                             <TextView
                                 android:id="@+id/home_mem_value"
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
+                                android:layout_marginTop="3dp"
                                 android:text="—"
-                                android:textSize="13sp"
-                                android:textColor="@color/text_secondary" />
+                                android:textSize="16sp"
+                                android:textStyle="bold"
+                                android:textColor="@color/status_card_text" />
                         </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- 链接卡：查看日志 / GitHub。 -->
+                <com.ayugo.manager.RingView
+                    android:id="@+id/home_status_ring"
+                    android:layout_width="120dp"
+                    android:layout_height="120dp"
+                    android:layout_gravity="bottom|end"
+                    android:layout_marginEnd="-24dp"
+                    android:layout_marginBottom="-24dp"
+                    android:visibility="gone" />
+                </FrameLayout>
+
+                <!-- 异常提醒：只在有服务异常时由代码填充出现，位置在状态卡与数量卡之间。 -->
+                <LinearLayout
+                    android:id="@+id/home_alert_container"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+
+                <!-- 两张数量卡：点一下跳服务页或任务页。 -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_glass_card"
+                    android:orientation="horizontal">
+
+                    <LinearLayout
+                        android:id="@+id/home_svc_row"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_home_card"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="16dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="运行中服务"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/text_primary" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/home_svc_value"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:text="—"
+                                android:textSize="30sp"
+                                android:textStyle="bold"
+                                android:textColor="@color/text_primary" />
+
+                            <TextView
+                                android:id="@+id/home_svc_total"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="共 — 个"
+                                android:textSize="14sp"
+                                android:textColor="@color/text_secondary" />
+                        </LinearLayout>
+
+                        <FrameLayout
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
+                            android:background="@drawable/bg_home_circle_green">
+
+                            <ImageView
+                                android:layout_width="26dp"
+                                android:layout_height="26dp"
+                                android:layout_gravity="center"
+                                android:contentDescription="@null"
+                                android:src="@drawable/ic_home_cube" />
+                        </FrameLayout>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/home_task_row"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="12dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_home_card"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:padding="16dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <LinearLayout
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="启用任务"
+                                    android:textSize="15sp"
+                                    android:textColor="@color/text_primary" />
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/home_task_value"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:text="—"
+                                android:textSize="30sp"
+                                android:textStyle="bold"
+                                android:textColor="@color/text_primary" />
+
+                            <TextView
+                                android:id="@+id/home_task_total"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="共 — 个"
+                                android:textSize="14sp"
+                                android:textColor="@color/text_secondary" />
+                        </LinearLayout>
+
+                        <FrameLayout
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
+                            android:background="@drawable/bg_home_circle_blue">
+
+                            <ImageView
+                                android:layout_width="26dp"
+                                android:layout_height="26dp"
+                                android:layout_gravity="center"
+                                android:contentDescription="@null"
+                                android:src="@drawable/ic_home_calendar" />
+                        </FrameLayout>
+                    </LinearLayout>
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp"
+                    android:layout_marginStart="4dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="接下来"
+                        android:textSize="16sp"
+                        android:textStyle="bold"
+                        android:textColor="@color/text_primary" />
+                </LinearLayout>
+
+                <!-- 接下来：最近两个定时任务，时间在前带右箭头，行由代码填充。 -->
+                <LinearLayout
+                    android:id="@+id/home_next_container"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_home_card"
                     android:elevation="0dp"
                     android:orientation="vertical"
-                    android:padding="20dp">
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_home_card"
+                    android:elevation="0dp"
+                    android:orientation="vertical"
+                    android:paddingStart="16dp"
+                    android:paddingEnd="16dp"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="6dp">
 
                     <LinearLayout
                         android:id="@+id/home_log_row"
@@ -353,36 +395,25 @@
                         android:focusable="true"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
-                        android:paddingTop="10dp"
-                        android:paddingBottom="10dp">
+                        android:paddingTop="12dp"
+                        android:paddingBottom="12dp">
 
                         <ImageView
-                            android:layout_width="24dp"
-                            android:layout_height="24dp"
+                            android:layout_width="26dp"
+                            android:layout_height="26dp"
                             android:contentDescription="@null"
-                            android:src="@drawable/ic_list"
-                            android:scaleType="fitCenter"
-                            android:tint="@color/text_primary" />
+                            android:src="@drawable/ic_home_doc" />
 
-                        <LinearLayout
+                        <TextView
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:layout_weight="1"
                             android:layout_marginStart="12dp"
-                            android:orientation="vertical">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="查看日志"
-                                android:textSize="15sp"
-                                android:textStyle="bold"
-                                android:textColor="@color/text_primary" />
-
-                        </LinearLayout>
+                            android:layout_weight="1"
+                            android:text="查看日志"
+                            android:textSize="16sp"
+                            android:textColor="@color/text_primary" />
 
                     </LinearLayout>
-
 
                     <LinearLayout
                         android:id="@+id/home_github_row"
@@ -392,32 +423,23 @@
                         android:focusable="true"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
-                        android:paddingTop="10dp"
-                        android:paddingBottom="10dp">
+                        android:paddingTop="12dp"
+                        android:paddingBottom="12dp">
 
                         <ImageView
                             android:layout_width="24dp"
                             android:layout_height="24dp"
                             android:contentDescription="@null"
-                            android:src="@drawable/ic_github_outline"
-                            android:scaleType="fitCenter"
-                            android:tint="@color/text_primary" />
+                            android:src="@drawable/ic_github_mark" />
 
-                        <LinearLayout
+                        <TextView
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:layout_weight="1"
                             android:layout_marginStart="12dp"
-                            android:orientation="vertical">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="GitHub"
-                                android:textSize="15sp"
-                                android:textStyle="bold"
-                                android:textColor="@color/text_primary" />
-                        </LinearLayout>
+                            android:layout_weight="1"
+                            android:text="GitHub"
+                            android:textSize="16sp"
+                            android:textColor="@color/text_primary" />
 
                     </LinearLayout>
                 </LinearLayout>
@@ -441,7 +463,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="服务"
-                        android:textSize="22sp"
+                        android:textSize="23sp"
                         android:textStyle="bold"
                         android:textColor="@color/text_primary" />
 
@@ -471,7 +493,7 @@
                         android:paddingTop="8dp"
                         android:paddingBottom="8dp"
                         android:text="运行中"
-                        android:textSize="13sp"
+                        android:textSize="14sp"
                         android:textStyle="bold"
                         android:textColor="@color/tab_selected_text" />
 
@@ -488,7 +510,7 @@
                         android:paddingTop="8dp"
                         android:paddingBottom="8dp"
                         android:text="未运行"
-                        android:textSize="13sp"
+                        android:textSize="14sp"
                         android:textColor="@color/text_secondary" />
                 </LinearLayout>
 
@@ -512,7 +534,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="定时任务"
-                    android:textSize="22sp"
+                    android:textSize="23sp"
                     android:textStyle="bold"
                     android:textColor="@color/text_primary" />
 
@@ -537,10 +559,19 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="设置"
-                    android:textSize="22sp"
+                    android:textSize="23sp"
                     android:textStyle="bold"
                     android:textColor="@color/text_primary" />
 
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:layout_marginStart="8dp"
+                    android:text="守护进程"
+                    android:textSize="14sp"
+                    android:textColor="@color/text_secondary" />
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -551,8 +582,11 @@
                     android:padding="20dp">
 
                     <LinearLayout
+                        android:id="@+id/settings_daemon_row"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:clickable="true"
+                        android:focusable="true"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
                         android:paddingTop="10dp"
@@ -576,7 +610,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="守护进程"
-                                android:textSize="15sp"
+                                android:textSize="16sp"
                                 android:textStyle="bold"
                                 android:textColor="@color/text_primary" />
 
@@ -586,7 +620,7 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
                                 android:text="—"
-                                android:textSize="13sp"
+                                android:textSize="14sp"
                                 android:textColor="@color/text_secondary" />
                         </LinearLayout>
 
@@ -594,11 +628,114 @@
                             android:id="@+id/sw_daemon"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:contentDescription="守护进程"
                             android:splitTrack="false"
                             android:thumb="@drawable/switch_thumb"
                             android:track="@drawable/switch_track" />
                     </LinearLayout>
 
+                    <LinearLayout
+                        android:id="@+id/settings_autostart_row"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingTop="10dp"
+                        android:paddingBottom="10dp">
+
+                        <ImageView
+                            android:layout_width="24dp"
+                            android:layout_height="24dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_power"
+                            android:tint="@color/text_primary" />
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginStart="12dp"
+                            android:text="开机自启"
+                            android:textSize="16sp"
+                            android:textStyle="bold"
+                            android:textColor="@color/text_primary" />
+
+                        <Switch
+                            android:id="@+id/sw_autostart"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:contentDescription="开机自启"
+                            android:splitTrack="false"
+                            android:thumb="@drawable/switch_thumb"
+                            android:track="@drawable/switch_track" />
+                    </LinearLayout>
+
+
+                    <LinearLayout
+                        android:id="@+id/settings_interval_row"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingTop="10dp"
+                        android:paddingBottom="10dp">
+
+                        <ImageView
+                            android:layout_width="24dp"
+                            android:layout_height="24dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_clock"
+                            android:tint="@color/text_primary" />
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginStart="12dp"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="监督间隔"
+                                android:textSize="16sp"
+                                android:textStyle="bold"
+                                android:textColor="@color/text_primary" />
+
+                            <TextView
+                                android:id="@+id/settings_interval_value"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="—"
+                                android:textSize="14sp"
+                                android:textColor="@color/text_secondary" />
+                        </LinearLayout>
+
+                    </LinearLayout>
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:layout_marginStart="8dp"
+                    android:text="配置"
+                    android:textSize="14sp"
+                    android:textColor="@color/text_secondary" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_glass_card"
+                    android:elevation="0dp"
+                    android:orientation="vertical"
+                    android:padding="20dp">
 
                     <LinearLayout
                         android:id="@+id/settings_root_row"
@@ -629,7 +766,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="管理目录"
-                                android:textSize="15sp"
+                                android:textSize="16sp"
                                 android:textStyle="bold"
                                 android:textColor="@color/text_primary" />
 
@@ -642,7 +779,7 @@
                                 android:maxLines="1"
                                 android:text="—"
                                 android:textColor="@color/text_secondary"
-                                android:textSize="13sp"
+                                android:textSize="14sp"
                                 android:typeface="monospace" />
                         </LinearLayout>
                     </LinearLayout>
@@ -675,7 +812,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="配置"
-                                android:textSize="15sp"
+                                android:textSize="16sp"
                                 android:textStyle="bold"
                                 android:textColor="@color/text_primary" />
 
@@ -688,7 +825,7 @@
                                 android:maxLines="1"
                                 android:text="—"
                                 android:textColor="@color/text_secondary"
-                                android:textSize="13sp"
+                                android:textSize="14sp"
                                 android:typeface="monospace" />
                         </LinearLayout>
                     </LinearLayout>
@@ -723,7 +860,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="重新加载配置"
-                                android:textSize="15sp"
+                                android:textSize="16sp"
                                 android:textStyle="bold"
                                 android:textColor="@color/text_primary" />
 
@@ -732,93 +869,14 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
                                 android:text="点按重新读取配置文件"
-                                android:textSize="13sp"
+                                android:textSize="14sp"
                                 android:textColor="@color/text_secondary" />
                         </LinearLayout>
 
                     </LinearLayout>
 
-                    <!-- J-P2-9：通知被关时的提示行，平时 gone，不占地方 -->
-                    <TextView
-                        android:id="@+id/tv_notify_hint"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:textSize="13sp"
-                        android:textColor="@color/danger"
-                        android:visibility="gone" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_glass_card"
-                    android:elevation="0dp"
-                    android:orientation="vertical"
-                    android:padding="20dp">
-
                     <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingTop="10dp"
-                        android:paddingBottom="10dp">
-
-                        <ImageView
-                            android:layout_width="24dp"
-                            android:layout_height="24dp"
-                            android:contentDescription="@null"
-                            android:src="@drawable/ic_power"
-                            android:tint="@color/text_primary" />
-
-                        <LinearLayout
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:layout_marginStart="12dp"
-                            android:orientation="vertical">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="开机自启"
-                                android:textSize="15sp"
-                                android:textStyle="bold"
-                                android:textColor="@color/text_primary" />
-
-                            <TextView
-                                android:id="@+id/autostart_status"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:text="开机约 10 秒后自动拉起守护进程，服务随之启动"
-                                android:textColor="@color/text_secondary"
-                                android:textSize="13sp" />
-                        </LinearLayout>
-
-                        <Switch
-                            android:id="@+id/sw_autostart"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:splitTrack="false"
-                            android:thumb="@drawable/switch_thumb"
-                            android:track="@drawable/switch_track" />
-                    </LinearLayout>
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:background="@drawable/bg_glass_card"
-                    android:elevation="0dp"
-                    android:orientation="vertical"
-                    android:padding="20dp">
-
-                    <LinearLayout
-                        android:id="@+id/settings_interval_row"
+                        android:id="@+id/settings_backup_row"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:clickable="true"
@@ -832,35 +890,52 @@
                             android:layout_width="24dp"
                             android:layout_height="24dp"
                             android:contentDescription="@null"
-                            android:src="@drawable/ic_clock"
+                            android:src="@drawable/ic_backup"
+                            android:scaleType="fitCenter"
                             android:tint="@color/text_primary" />
 
-                        <LinearLayout
+                        <TextView
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
                             android:layout_marginStart="12dp"
-                            android:orientation="vertical">
-
-                            <TextView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:text="监督间隔"
-                                android:textSize="15sp"
-                                android:textStyle="bold"
-                                android:textColor="@color/text_primary" />
-
-                            <TextView
-                                android:id="@+id/settings_interval_value"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginTop="2dp"
-                                android:text="—"
-                                android:textSize="13sp"
-                                android:textColor="@color/text_secondary" />
-                        </LinearLayout>
+                            android:text="配置导出与导入"
+                            android:textSize="16sp"
+                            android:textStyle="bold"
+                            android:textColor="@color/text_primary" />
 
                     </LinearLayout>
+                    <!-- J-P2-9：通知被关时的提示行，平时 gone，不占地方 -->
+                    <TextView
+                        android:id="@+id/tv_notify_hint"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:textSize="14sp"
+                        android:textColor="@color/danger"
+                        android:visibility="gone" />
+                </LinearLayout>
+
+
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:layout_marginStart="8dp"
+                    android:text="维护"
+                    android:textSize="14sp"
+                    android:textColor="@color/text_secondary" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_glass_card"
+                    android:elevation="0dp"
+                    android:orientation="vertical"
+                    android:padding="20dp">
+
+
 
 
                     <!-- 1.0.144：三行新功能（日志自动清理 / 检查更新 / 配置导出与导入）：
@@ -890,7 +965,7 @@
                             android:layout_weight="1"
                             android:layout_marginStart="12dp"
                             android:text="日志自动清理"
-                            android:textSize="15sp"
+                            android:textSize="16sp"
                             android:textStyle="bold"
                             android:textColor="@color/text_primary" />
 
@@ -922,43 +997,14 @@
                             android:layout_weight="1"
                             android:layout_marginStart="12dp"
                             android:text="检查更新"
-                            android:textSize="15sp"
+                            android:textSize="16sp"
                             android:textStyle="bold"
                             android:textColor="@color/text_primary" />
 
                     </LinearLayout>
 
 
-                    <LinearLayout
-                        android:id="@+id/settings_backup_row"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:paddingTop="10dp"
-                        android:paddingBottom="10dp">
 
-                        <ImageView
-                            android:layout_width="24dp"
-                            android:layout_height="24dp"
-                            android:contentDescription="@null"
-                            android:src="@drawable/ic_backup"
-                            android:scaleType="fitCenter"
-                            android:tint="@color/text_primary" />
-
-                        <TextView
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:layout_marginStart="12dp"
-                            android:text="配置导出与导入"
-                            android:textSize="15sp"
-                            android:textStyle="bold"
-                            android:textColor="@color/text_primary" />
-
-                    </LinearLayout>
                 </LinearLayout>
 
             </LinearLayout>
@@ -973,7 +1019,9 @@
         android:layout_gravity="bottom"
         android:orientation="vertical">
 
-    <!-- Miuix 底部导航：悬浮胶囊，带图标 + 文字；选中项是一块玻璃 pill，会弹性滑过去（1.0.61 起） -->
+    <!-- Miuix 底部导航：悬浮胶囊，带图标 + 文字；1.0.203 起导航底是一点毛玻璃
+         （半透明 + 顶部高光，bg_nav_container），选中项是单个实心 pill，
+         点击平滑滑过去、手指横拖跟随、松手吸附到最近页签（MainActivity.handleNavTouch） -->
     <FrameLayout
         android:id="@+id/nav_container"
         android:layout_width="match_parent"
@@ -986,7 +1034,7 @@
         android:elevation="0dp"
         android:padding="6dp">
 
-        <!-- 选中项的玻璃块：位置和大小由代码按选中页签定，切换时弹性滑动 -->
+        <!-- 选中项的实心 pill：位置和大小由代码按选中页签定，整块平移滑动/拖动，无拖影 -->
         <View
             android:id="@+id/tab_indicator"
             android:layout_width="100dp"
@@ -1023,7 +1071,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="3dp"
                 android:text="主页"
-                android:textSize="12sp"
+                android:textSize="13sp"
                 android:textStyle="bold"
                 android:textColor="@color/tab_selected_text" />
         </LinearLayout>
@@ -1053,7 +1101,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="3dp"
                 android:text="服务"
-                android:textSize="12sp"
+                android:textSize="13sp"
                 android:textColor="@color/text_secondary" />
         </LinearLayout>
 
@@ -1082,7 +1130,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="3dp"
                 android:text="定时任务"
-                android:textSize="12sp"
+                android:textSize="13sp"
                 android:textColor="@color/text_secondary" />
         </LinearLayout>
 
@@ -1111,7 +1159,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="3dp"
                 android:text="设置"
-                android:textSize="12sp"
+                android:textSize="13sp"
                 android:textColor="@color/text_secondary" />
         </LinearLayout>
         </LinearLayout>
@@ -1135,7 +1183,7 @@
         android:padding="0dp"
         android:text="+"
         android:textColor="@color/text_primary"
-        android:textSize="30sp" />
+        android:textSize="31sp" />
 
     <!-- 状态提示（1.0.54 起居中悬浮；1.0.55 起改到底部居中；1.0.99 起改竖排 + 抬到 FAB 上方） -->
     <LinearLayout
@@ -1160,7 +1208,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text=""
-            android:textSize="13sp"
+            android:textSize="14sp"
             android:textColor="@color/text_secondary"
             android:lineSpacingExtra="2dp"
             android:maxLines="6"
@@ -1176,7 +1224,7 @@
             android:layout_marginTop="8dp"
             android:background="@drawable/bg_button_primary"
             android:text="重试"
-            android:textSize="13sp"
+            android:textSize="14sp"
             android:textStyle="bold"
             android:textColor="@color/text_primary" />
     </LinearLayout>

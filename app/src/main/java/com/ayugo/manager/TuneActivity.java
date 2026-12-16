@@ -39,8 +39,9 @@ public class TuneActivity extends Activity {
         stopSignal = getIntent().getStringExtra("stop_signal");
         if (stopSignal == null) stopSignal = "";
 
+        String tuneName = getIntent().getStringExtra("name");
         ((TextView) findViewById(R.id.tune_title)).setText(
-                "守护调参 · " + getIntent().getStringExtra("name"));
+                "守护调参 · " + (tuneName == null ? "" : tuneName));
         cbRestart = findViewById(R.id.cb_restart);
         etMax = findViewById(R.id.et_max);
         etBackoff = findViewById(R.id.et_backoff);
@@ -61,11 +62,13 @@ public class TuneActivity extends Activity {
     }
 
     private void save() {
-        Integer max = parseField(etMax, "最大重启次数", true); // J-P1-5：文案写着“-1 不限”，Go 侧也接受 -1
-        Integer backoff = parseField(etBackoff, "退避上限");
-        Integer stable = parseField(etStable, "稳定秒数");
-        Integer stopTimeout = parseField(etStopTimeout, "停止超时");
-        Integer startDelay = parseField(etStartDelay, "启动延迟");
+        if (id == null || id.isEmpty()) { toast("没有要调参的服务"); return; }
+        // 上限与 Go validTune 一致，先在表单里拦，别等守护进程拒绝。
+        Integer max = parseField(etMax, "最大重启次数", true, 1000);
+        Integer backoff = parseField(etBackoff, "退避上限", false, 3600);
+        Integer stable = parseField(etStable, "稳定秒数", false, 3600);
+        Integer stopTimeout = parseField(etStopTimeout, "停止超时", false, 300);
+        Integer startDelay = parseField(etStartDelay, "启动延迟", false, 600);
         if (max == null || backoff == null || stable == null
                 || stopTimeout == null || startDelay == null) return;
         try {
@@ -84,9 +87,10 @@ public class TuneActivity extends Activity {
             if (saving) return;
             saving = true;
             if (btnSave != null) btnSave.setEnabled(false);
+            final android.content.Context appCtx = getApplicationContext();
             new Thread(() -> {
                 try {
-                    DaemonClient c = UiHelper.clientFromPrefs(this);
+                    DaemonClient c = UiHelper.clientFromPrefs(appCtx);
                     String msg = c.cmdData("svc.tune", t, id);
                     UiHelper.runOnUiSafe(this, () -> {
                         resetSave();
@@ -113,11 +117,7 @@ public class TuneActivity extends Activity {
 
     /** 与 MainActivity.saveInterval 一致：解析失败或为负就 toast 并拒绝保存，
      * 不再静默变 0 发给守护进程。 */
-    private Integer parseField(EditText et, String label) {
-        return parseField(et, label, false);
-    }
-
-    private Integer parseField(EditText et, String label, boolean allowMinusOne) {
+    private Integer parseField(EditText et, String label, boolean allowMinusOne, int max) {
         int v;
         try {
             v = Integer.parseInt(et.getText().toString().trim());
@@ -127,6 +127,10 @@ public class TuneActivity extends Activity {
         }
         if (v < 0 && !(allowMinusOne && v == -1)) {
             toast(label + "不能是负数");
+            return null;
+        }
+        if (v > max) {
+            toast(label + "不能超过 " + max);
             return null;
         }
         return v;

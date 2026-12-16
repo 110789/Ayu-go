@@ -16,6 +16,11 @@ const (
 	Month Kind = "month"
 	Every Kind = "every"
 	Boot  Kind = "boot"
+	// 1.0.182 事件触发：状态由不满足翻转到满足时跑一次，
+	// 同一事件周期不重复（判定在守护进程 featureTick 里）。
+	Charging Kind = "charging" // 插电时，写法 charging@
+	Wifi     Kind = "wifi"     // 连上指定 WiFi 时，写法 wifi@SSID
+	Unlock   Kind = "unlock"   // 解锁时，写法 unlock@
 )
 
 const CatchUp = 6 * time.Hour
@@ -27,6 +32,12 @@ type Trigger struct {
 	Hour       int
 	Min        int
 	Interval   time.Duration
+	SSID       string // Wifi 触发的 WiFi 名称
+}
+
+// IsEvent 事件触发没有时刻表，靠状态翻转，Due/Next 对它无意义。
+func (t Trigger) IsEvent() bool {
+	return t.Kind == Charging || t.Kind == Wifi || t.Kind == Unlock
 }
 
 type Last struct {
@@ -141,6 +152,27 @@ func Parse(s string) (Trigger, error) {
 			return Trigger{}, err
 		}
 		return Trigger{Kind: Kind(kind), Interval: d}, nil
+	case Charging, Unlock:
+		// charging@junk 以前会被静默接受并归一化成 charging@：
+		// 用户写错了却以为生效，必须明确拒绝。
+		if strings.TrimSpace(rest) != "" {
+			return Trigger{}, fmt.Errorf("触发格式不对: %q（应为 %s@）", s, kind)
+		}
+		return Trigger{Kind: Kind(kind)}, nil
+	case Wifi:
+		ssid := strings.TrimSpace(rest)
+		if ssid == "" {
+			return Trigger{}, fmt.Errorf("WiFi 触发要写名称（应为 wifi@WiFi名称）")
+		}
+		if len([]rune(ssid)) > 64 {
+			return Trigger{}, fmt.Errorf("WiFi 名称太长（不超过 64 个字符）")
+		}
+		for _, r := range ssid {
+			if r < 0x20 || r == 0x7f {
+				return Trigger{}, fmt.Errorf("WiFi 名称不能含控制字符")
+			}
+		}
+		return Trigger{Kind: Wifi, SSID: ssid}, nil
 	}
 	return Trigger{}, fmt.Errorf("不认识的触发方式: %q", kind)
 }
@@ -171,6 +203,10 @@ func (t Trigger) Spec() string {
 		return fmt.Sprintf("month@%d@%02d:%02d", t.DayOfMonth, t.Hour, t.Min)
 	case Every, Boot:
 		return fmt.Sprintf("%s@%s", t.Kind, fmtDur(t.Interval))
+	case Charging, Unlock:
+		return string(t.Kind) + "@"
+	case Wifi:
+		return "wifi@" + t.SSID
 	}
 	return ""
 }
@@ -198,6 +234,12 @@ func (t Trigger) Text() string {
 		return "每隔 " + fmtDur(t.Interval)
 	case Boot:
 		return "开机后 " + fmtDur(t.Interval)
+	case Charging:
+		return "插电时"
+	case Wifi:
+		return "连上 WiFi " + t.SSID + " 时"
+	case Unlock:
+		return "解锁时"
 	}
 	return ""
 }

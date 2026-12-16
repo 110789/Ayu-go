@@ -138,7 +138,7 @@ func killPIDs(t *testing.T, pids ...int) {
 // ---------------------------------------------------------------- G-P1-1
 
 // multiProcService 是 StartCmd 多进程服务：shell 拉起一个活着的子进程
-//（sleep）后自己还在跑；守护进程重启后必须还能停掉它。
+// （sleep）后自己还在跑；守护进程重启后必须还能停掉它。
 func multiProcService() Service {
 	return Service{ID: "multi", Name: "多进程", Kind: "program", StartCmd: "sleep 300 & wait", Restart: true, Log: false}
 }
@@ -216,17 +216,17 @@ func TestG129P1_2_PortHolderAttribution(t *testing.T) {
 	}
 	defer ln.Close()
 	port := ln.Addr().(*net.TCPAddr).Port
-	pid, name, ok := portHolder(port)
-	if !ok {
-		t.Fatal("portHolder 没认出本进程的监听 socket")
+	holders := portHolders(port)
+	if len(holders) == 0 {
+		t.Fatal("portHolders 没认出本进程的监听 socket")
 	}
-	if pid != os.Getpid() {
-		t.Fatalf("持有人应是本进程 %d，得到 %d", os.Getpid(), pid)
+	if holders[0] != os.Getpid() {
+		t.Fatalf("持有人应是本进程 %d，得到 %d", os.Getpid(), holders[0])
 	}
-	if name == "" {
+	if procName(holders[0]) == "" {
 		t.Fatal("持有人名字为空")
 	}
-	if _, _, ok := portHolder(freePort129(t)); ok {
+	if len(portHolders(freePort129(t))) != 0 {
 		t.Fatal("空闲端口不应有持有人")
 	}
 }

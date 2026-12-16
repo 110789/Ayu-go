@@ -53,6 +53,9 @@ func runIpcBridge(c *Client, args []string) int {
 	}
 	var raw []byte
 	if len(args) > 0 {
+		if len(args[0]) > 1<<20 {
+			return printResp(Response{Msg: "请求过大，单行上限 1MB"})
+		}
 		raw = []byte(args[0])
 	} else {
 		b, err := readIpcRequest(os.Stdin, 10*time.Second)
@@ -96,7 +99,8 @@ type SvcStatus struct {
 	Args     string `json:"args,omitempty"`
 	StartCmd string `json:"start_cmd,omitempty"`
 	StopCmd  string `json:"stop_cmd,omitempty"`
-	Icon     string `json:"icon,omitempty"` // 1.0.74：服务图标名，原样从 Service 带过来
+	Icon     string `json:"icon,omitempty"`  // 1.0.74：服务图标名，原样从 Service 带过来
+	Group    string `json:"group,omitempty"` // 1.0.205：服务页分组名，原样透传
 	Running  bool   `json:"running"`
 	PIDs     []int  `json:"pids,omitempty"`
 	Uptime   int64  `json:"uptime,omitempty"`
@@ -112,20 +116,36 @@ type SvcStatus struct {
 	LogDir   string `json:"log_dir,omitempty"`
 	LogPath  string `json:"log_path"`
 
-	MaxRestarts    int      `json:"max_restarts,omitempty"`
-	BackoffMaxSec  int      `json:"backoff_max_sec,omitempty"`
-	StableSec      int      `json:"stable_sec,omitempty"`
-	StopTimeoutSec int      `json:"stop_timeout_sec,omitempty"`
-	StopSignal     string   `json:"stop_signal,omitempty"`
-	StartDelaySec  int      `json:"start_delay_sec,omitempty"`
-	Env            []string `json:"env,omitempty"`
-	GuardMode      string   `json:"guard_mode,omitempty"`
-	Desired        bool     `json:"desired"`
-	Restarting     bool     `json:"restarting"`
-	NextRetry      int64    `json:"next_retry,omitempty"`
-	Restarts       int      `json:"restarts,omitempty"`
-	GaveUp         bool     `json:"gave_up,omitempty"`
-	LastExit       string   `json:"last_exit,omitempty"`
+	MaxRestarts       int      `json:"max_restarts,omitempty"`
+	BackoffMaxSec     int      `json:"backoff_max_sec,omitempty"`
+	StableSec         int      `json:"stable_sec,omitempty"`
+	StopTimeoutSec    int      `json:"stop_timeout_sec,omitempty"`
+	StopSignal        string   `json:"stop_signal,omitempty"`
+	StartDelaySec     int      `json:"start_delay_sec,omitempty"`
+	Env               []string `json:"env,omitempty"`
+	AppPackage        string   `json:"app_package,omitempty"`
+	AppBackground     bool     `json:"app_background,omitempty"`
+	AppBgMode         string   `json:"app_bg_mode,omitempty"`
+	AppServiceClass   string   `json:"app_service_class,omitempty"`
+	HealthKind        string   `json:"health_kind,omitempty"`
+	HealthTarget      string   `json:"health_target,omitempty"`
+	HealthIntervalSec int      `json:"health_interval_sec,omitempty"`
+	HealthFailLimit   int      `json:"health_fail_limit,omitempty"`
+	StartAfterUnlock  bool     `json:"start_after_unlock,omitempty"`
+	DependsOn         string   `json:"depends_on,omitempty"`
+	CondCharging      bool     `json:"cond_charging,omitempty"`
+	CondWifiSSID      string   `json:"cond_wifi_ssid,omitempty"`
+	CondTimeStart     string   `json:"cond_time_start,omitempty"`
+	CondTimeEnd       string   `json:"cond_time_end,omitempty"`
+	CondDisabled      bool     `json:"cond_disabled,omitempty"` // 手动关禁用条件规则（开关显示用）
+	Waiting           string   `json:"waiting,omitempty"`       // 等待原因（等解锁/依赖/条件），运行中依赖已停也提示
+	GuardMode         string   `json:"guard_mode,omitempty"`
+	Desired           bool     `json:"desired"`
+	Restarting        bool     `json:"restarting"`
+	NextRetry         int64    `json:"next_retry,omitempty"`
+	Restarts          int      `json:"restarts,omitempty"`
+	GaveUp            bool     `json:"gave_up,omitempty"`
+	LastExit          string   `json:"last_exit,omitempty"`
 }
 
 type Tune struct {
@@ -143,22 +163,28 @@ type Tune struct {
 }
 
 type TaskStatus struct {
-	LogPath    string `json:"log_path"`
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Trigger    string `json:"trigger"`
-	Text       string `json:"text"`
-	Cmd        string `json:"cmd"`
-	Dir        string `json:"dir"`
-	TimeoutSec int    `json:"timeout_sec"`
-	Enabled    bool   `json:"enabled"`
-	Icon       string `json:"icon,omitempty"` // 1.0.130：任务图标名，原样从 Task 带过来
-	LastUnix   int64  `json:"last_unix"`
-	LastDay    string `json:"last_day"`
-	LastHM     string `json:"last_hm"`
-	LastRC     int    `json:"last_rc"`
-	Running    bool   `json:"running"`
-	RunningSec int64  `json:"running_sec,omitempty"`
+	LogPath       string `json:"log_path"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Trigger       string `json:"trigger"`
+	Text          string `json:"text"`
+	Cmd           string `json:"cmd"`
+	Dir           string `json:"dir"`
+	TimeoutSec    int    `json:"timeout_sec"`
+	Enabled       bool   `json:"enabled"`
+	Icon          string `json:"icon,omitempty"` // 1.0.130：任务图标名，原样从 Task 带过来
+	CondCharging  bool   `json:"cond_charging,omitempty"`
+	CondWifiSSID  string `json:"cond_wifi_ssid,omitempty"`
+	CondUnlock    bool   `json:"cond_unlock,omitempty"`
+	CondMiss      string `json:"cond_miss,omitempty"`
+	NotifyFailOff bool   `json:"notify_fail_off,omitempty"`
+	WakeOff       bool   `json:"wake_off,omitempty"`
+	LastUnix      int64  `json:"last_unix"`
+	LastDay       string `json:"last_day"`
+	LastHM        string `json:"last_hm"`
+	LastRC        int    `json:"last_rc"`
+	Running       bool   `json:"running"`
+	RunningSec    int64  `json:"running_sec,omitempty"`
 	// Interrupted 表示上次执行是被守护进程退出打断的（未完成，非失败）。
 	Interrupted bool `json:"interrupted,omitempty"`
 }
@@ -173,6 +199,7 @@ type Report struct {
 	LogRoot       string       `json:"log_root"`
 	Root          string       `json:"root"`
 	CheckSec      int          `json:"check_sec"`
+	CondCheckSec  int          `json:"cond_check_sec"`
 	Services      []SvcStatus  `json:"services"`
 	Tasks         []TaskStatus `json:"tasks"`
 	// DaemonPid / DaemonMemKB 是守护进程自身的 PID 与常驻内存（1.0.73 起，顶栏副标题要显示它）。

@@ -151,7 +151,7 @@ func TestAudit8StorageSetReportsClearedLogDirs(t *testing.T) {
 
 // 1.0.121（A8-P2-4）：Log=false 的服务重启失败时，daemon.log 里必须
 // 有原因——重启失败与重启 panic 是守护进程诊断，不走 svcLog 门控；
-// 其他生命周期行（意外退出尝试重启）仍按开关门控。
+// 重启尝试不记日志，只记成功/失败结果。
 func TestAudit8RestartFailureLoggedWhenLogOff(t *testing.T) {
 	d := logsTestDaemon(t)
 	falseBin, err := exec.LookPath("false")
@@ -171,14 +171,14 @@ func TestAudit8RestartFailureLoggedWhenLogOff(t *testing.T) {
 	daemonLog := filepath.Join(managerLogDir(d.paths, d.snapshot()), "daemon.log")
 	waitFor(t, "重启失败记进 daemon.log", 8*time.Second, func() bool {
 		b, err := os.ReadFile(daemonLog)
-		return err == nil && strings.Contains(string(b), "重启失败")
+		return err == nil && strings.Contains(string(b), "启动失败")
 	})
 	b, err := os.ReadFile(daemonLog)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(b), "意外退出") {
-		t.Fatalf("Log=false 时“意外退出尝试重启”仍应被门控、不进 daemon.log: %q", string(b))
+		t.Fatalf("重启尝试细节不应进 daemon.log: %q", string(b))
 	}
 }
 
@@ -222,7 +222,7 @@ func TestAudit8BootLogSvcRespectsLogSwitch(t *testing.T) {
 }
 
 // 1.0.121（A8-P2-6）：taskShebang 首行超长时，警告经回调交回调用方
-//（由调用方记进 daemon.log），不再用标准库 log.Printf 丢到 stderr。
+// （由调用方记进 daemon.log），不再用标准库 log.Printf 丢到 stderr。
 func TestAudit8TaskShebangTooLongWarnsViaCallback(t *testing.T) {
 	dir := t.TempDir()
 	huge := filepath.Join(dir, "huge.sh")

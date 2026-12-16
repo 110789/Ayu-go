@@ -2,9 +2,17 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
+
+// MaxJSONBytes 是 ReadJSON 的读取上限：config/state/locator 正常
+// 都远小于它，损坏或异常巨大的文件不该全量读进内存。超限返回
+// 明确错误；文件不存在仍返回 os.ErrNotExist（调用方靠它区分
+// “没文件”和“文件坏了”）。
+const MaxJSONBytes = 16 << 20
 
 func WriteJSON(path string, v any) error {
 	data, err := json.MarshalIndent(v, "", "  ")
@@ -78,9 +86,17 @@ func WriteBytes(path string, data []byte) error {
 }
 
 func ReadJSON(path string, v any) error {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, MaxJSONBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > MaxJSONBytes {
+		return fmt.Errorf("%s 太大（超过 %d MB），拒绝读取", path, MaxJSONBytes>>20)
 	}
 	return json.Unmarshal(data, v)
 }

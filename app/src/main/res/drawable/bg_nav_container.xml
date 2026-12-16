@@ -1,35 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 液态玻璃（1.0.61 起）：底填充 + 顶光 + 底暗边 + 斜向反光 -->
+<!-- 1.0.203：底部导航一点毛玻璃。半透明底（nav_glass_fill，浅深各一份）透出底下
+     滚动内容，顶部高光渐隐 + 1dp 细边近似磨砂质感；同窗内没有公开的背景模糊
+     API，截屏模糊要随滚动重算、开销大，故用近似做法。浅深共用这份结构，
+     颜色走 values / values-night 的 nav_glass_*。弧度 34dp 胶囊不变。 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
         <shape android:shape="rectangle">
             <solid android:color="@color/nav_glass_fill" />
-            <stroke android:width="1dp" android:color="@color/glass_border" />
+            <stroke android:width="1dp" android:color="@color/nav_glass_border" />
             <corners android:radius="34dp" />
         </shape>
     </item>
+    <!-- 顶部高光：上沿亮、往下渐隐，磨砂玻璃的受光面 -->
     <item>
         <shape android:shape="rectangle">
-            <gradient android:type="linear" android:angle="270" android:startColor="@color/glass_sheen_start" android:centerColor="@color/glass_sheen_end" android:endColor="@color/glass_sheen_end" android:centerY="0.55" />
-            <corners android:radius="34dp" />
-        </shape>
-    </item>
-    <item>
-        <shape android:shape="rectangle">
-            <gradient android:type="linear" android:angle="315" android:startColor="#00000000" android:centerColor="@color/glass_sheen_diag" android:endColor="#00000000" android:centerX="0.42" android:centerY="0.42" />
-            <corners android:radius="34dp" />
-        </shape>
-    </item>
-    <!-- 1.0.161：顶部高光边 + 底部镜面边（与 bg_glass_card 同款做法，弧度 34dp） -->
-    <item>
-        <shape android:shape="rectangle">
-            <gradient android:type="linear" android:angle="270" android:startColor="@color/glass_edge_top" android:centerColor="#00000000" android:endColor="#00000000" android:centerY="0.14" />
-            <corners android:radius="34dp" />
-        </shape>
-    </item>
-    <item>
-        <shape android:shape="rectangle">
-            <gradient android:type="linear" android:angle="90" android:startColor="@color/glass_edge_bottom" android:centerColor="#00000000" android:endColor="#00000000" android:centerY="0.14" />
+            <gradient android:type="linear" android:angle="270"
+                android:startColor="@color/nav_glass_highlight"
+                android:centerColor="#00000000"
+                android:endColor="#00000000"
+                android:centerY="0.45" />
             <corners android:radius="34dp" />
         </shape>
     </item>

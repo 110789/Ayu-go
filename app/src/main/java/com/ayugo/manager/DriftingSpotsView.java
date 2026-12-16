@@ -28,7 +28,11 @@ public class DriftingSpotsView extends View {
     }
 
     private Blob[] blobs;
-    private boolean blobsVisible = true; // 1.0.70：深色下光斑全透明时为 false，ticker 不启动（B6）
+    // 每个光斑一份预建 RadialGradient（圆心在原点），每帧只平移
+    // shader 矩阵，不再每帧新建 3 个渐变 + 两个数组。
+    private RadialGradient[] blobGradients;
+    private final android.graphics.Matrix blobMatrix = new android.graphics.Matrix();
+    private boolean blobsVisible = true; // 光斑全透明时为 false，ticker 不启动
     private LinearGradient baseGradient;
     private float t = 0f; // 0..1，一个来回
     private int viewW, viewH;
@@ -38,7 +42,7 @@ public class DriftingSpotsView extends View {
             // J9-P2-7：窗口不可见时不再重排——ticker 只在可见时跑，
             // 后台/面板/编辑页不再每 200ms 醒一次做零有用功。
             // （A6-P2-4 只去掉了不可见时的绘制，没去掉唤醒本身。）
-            if (getWindowVisibility() != View.VISIBLE) {
+            if (getWindowVisibility() != View.VISIBLE || !isShown()) {
                 tickerRunning = false;
                 return;
             }
@@ -65,11 +69,6 @@ public class DriftingSpotsView extends View {
         removeCallbacks(ticker);
     }
 
-    public DriftingSpotsView(Context context) {
-        super(context);
-        init(context);
-    }
-
     public DriftingSpotsView(Context context, AttributeSet attrs) {
         super(context, attrs);
         init(context);
@@ -86,11 +85,21 @@ public class DriftingSpotsView extends View {
             new Blob(0.08f, 0.92f, 0.10f, 0.06f, 0.66f, 210f,
                     context.getColor(R.color.blob_c)),
         };
-        // 1.0.70：深色下三个光斑全透明（values-night 里是 #00000000），什么也画不出来，
-        // 就别每 200ms 起来空转一趟、每帧新建 3 个 RadialGradient（B6）。
+        // 光斑全透明时（浅色 values 里是 #00000000）什么也画不出来，
+        // 就别每 200ms 起来空转一趟、每帧新建 3 个 RadialGradient。
         blobsVisible = false;
         for (Blob b : blobs) {
             if (android.graphics.Color.alpha(b.color) > 0) { blobsVisible = true; break; }
+        }
+        if (blobsVisible) {
+            float density = context.getResources().getDisplayMetrics().density;
+            blobGradients = new RadialGradient[blobs.length];
+            for (int i = 0; i < blobs.length; i++) {
+                blobGradients[i] = new RadialGradient(0, 0, blobs[i].radiusDp * density,
+                        new int[] {blobs[i].color, 0x00000000},
+                        new float[] {0f, 1f},
+                        Shader.TileMode.CLAMP);
+            }
         }
     }
 
@@ -137,6 +146,12 @@ public class DriftingSpotsView extends View {
     }
 
     @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility == View.VISIBLE) startTicker(); else stopTicker();
+    }
+
+    @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if (viewW <= 0 || viewH <= 0) return;
@@ -146,18 +161,17 @@ public class DriftingSpotsView extends View {
             canvas.drawRect(0, 0, viewW, viewH, paint);
         }
         // 3 个光斑：正弦漂移，中心亮、边缘透明（径向渐变本身就是模糊的）
-        if (blobsVisible) {
+        if (blobsVisible && blobGradients != null) {
             float density = getResources().getDisplayMetrics().density;
             double twoPi = Math.PI * 2;
-            for (Blob b : blobs) {
+            for (int i = 0; i < blobs.length; i++) {
+                Blob b = blobs[i];
                 float x = (b.cx + b.ampX * (float) Math.sin(twoPi * (t + b.phase))) * viewW;
                 float y = (b.cy + b.ampY * (float) Math.cos(twoPi * (t * 0.9f + b.phase))) * viewH;
-                float r = b.radiusDp * density;
-                paint.setShader(new RadialGradient(x, y, r,
-                        new int[] {b.color, 0x00000000},
-                        new float[] {0f, 1f},
-                        Shader.TileMode.CLAMP));
-                canvas.drawCircle(x, y, r, paint);
+                blobMatrix.setTranslate(x, y);
+                blobGradients[i].setLocalMatrix(blobMatrix);
+                paint.setShader(blobGradients[i]);
+                canvas.drawCircle(x, y, b.radiusDp * density, paint);
             }
         }
         paint.setShader(null);

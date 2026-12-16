@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 底栏服务 tab 选中实心版（1.0.213）：双层服务器实心，左侧圆点镂空。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#000000" android:fillType="evenOdd"
+        android:pathData="M4,2 H20 A2,2 0 0 1 22,4 V8 A2,2 0 0 1 20,10 H4 A2,2 0 0 1 2,8 V4 A2,2 0 0 1 4,2 Z
+                          M7.4,6 a1.4,1.4 0 1 0 -2.8,0 a1.4,1.4 0 1 0 2.8,0 Z
+                          M4,14 H20 A2,2 0 0 1 22,16 V20 A2,2 0 0 1 20,22 H4 A2,2 0 0 1 2,20 V16 A2,2 0 0 1 4,14 Z
+                          M7.4,18 a1.4,1.4 0 1 0 -2.8,0 a1.4,1.4 0 1 0 2.8,0 Z" />
+</vector>

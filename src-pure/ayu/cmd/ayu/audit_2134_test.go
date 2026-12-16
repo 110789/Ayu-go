@@ -12,7 +12,7 @@ import (
 )
 
 // 2.1.34：手动 restart 成功后，daemon.log 里要有“已启动 <服务> PID […]”
-// 那行，与停那行（"停止 … 待杀 PID …"）一致；只在服务勾了保存运行日志
+// 那行，与停那行（"lg 已停止"）一致；只在服务勾了保存运行日志
 // （s.Log）时写。直接调 startSvc 启动不经过命令处理处、不记这行，
 // 所以先直接启动、再走 dispatch restart，重启那行必须出现。
 func TestManualRestartLogsStartToDaemonLog(t *testing.T) {
@@ -46,7 +46,7 @@ func TestManualRestartLogsStartToDaemonLog(t *testing.T) {
 		b, err := os.ReadFile(daemonLog)
 		return err == nil && strings.Contains(string(b), "已启动 lg  PID [")
 	})
-	logsContain(t, daemonLog, "停止 lg：待杀 PID [")
+	logsContain(t, daemonLog, "lg 已停止")
 	logsContain(t, daemonLog, "已启动 lg  PID [")
 	logsRPC(t, d, "stop", "lg")
 }

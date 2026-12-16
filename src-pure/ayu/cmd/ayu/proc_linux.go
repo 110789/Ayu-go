@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"os"
@@ -139,17 +140,47 @@ func systemBootTime() time.Time {
 }
 
 func listPIDs() []int {
-	ents, err := os.ReadDir("/proc")
+	f, err := os.Open("/proc")
 	if err != nil {
 		return nil
 	}
-	var out []int
-	for _, e := range ents {
-		if n, err := strconv.Atoi(e.Name()); err == nil {
+	defer f.Close()
+	names, err := f.Readdirnames(-1)
+	if err != nil {
+		return nil
+	}
+	out := make([]int, 0, len(names))
+	for _, name := range names {
+		if n, err := strconv.Atoi(name); err == nil {
 			out = append(out, n)
 		}
 	}
 	return out
+}
+
+// readArgv0 只读 cmdline 的 argv0（到第一个 NUL 为止，最多
+// 1024 字节）：包名判定不需要整条命令行，长 cmdline 进程
+// 不再全量读进内存。argv0 超过上限的进程不可能是包名进程
+// （包名上限 256），返回空。
+func readArgv0(pid int) string {
+	f, err := os.Open("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var buf [1024]byte
+	n, _ := f.Read(buf[:])
+	if n == 0 {
+		return ""
+	}
+	b := buf[:n]
+	if i := bytes.IndexByte(b, 0); i >= 0 {
+		return string(b[:i])
+	}
+	if n == len(buf) {
+		return ""
+	}
+	return string(b)
 }
 
 // exeMatches reports whether /proc/<pid>/exe is the given executable
@@ -252,6 +283,59 @@ func scanCmdline(match string) []int {
 		}
 		if st, _, ok := procStat(pid); ok && st != 'Z' {
 			out = append(out, pid)
+		}
+	}
+	return out
+}
+
+// scanAppPackage 按包名找安卓应用进程：应用进程的 argv0 就是包名
+// （子进程为 包名:后缀）。启动命令（monkey/cmd activity）很快退出，
+// 应用存活只能按包名进程判定，不能按启动命令 PID。
+func scanAppPackage(pkg string) []int {
+	if pkg == "" {
+		return nil
+	}
+	return scanAppPackages([]string{pkg})[pkg]
+}
+
+// scanAppPackages 一次 /proc 扫描同时找多个包名的进程：
+// featureTick/superviseOnce/report 一轮里多个应用服务共用
+// 一份快照，不再每个服务各全扫一遍。pkgs 为空不扫。
+// 返回 map 含每个传入包名（无进程时为 nil 切片）。
+func scanAppPackages(pkgs []string) map[string][]int {
+	out := make(map[string][]int, len(pkgs))
+	want := make(map[string]bool, len(pkgs))
+	for _, pkg := range pkgs {
+		if pkg != "" {
+			want[pkg] = true
+			if _, ok := out[pkg]; !ok {
+				out[pkg] = nil
+			}
+		}
+	}
+	if len(want) == 0 {
+		return out
+	}
+	self := os.Getpid()
+	for _, pid := range listPIDs() {
+		if pid == self {
+			continue
+		}
+		argv0 := readArgv0(pid)
+		if argv0 == "" {
+			continue
+		}
+		pkg := argv0
+		if !want[pkg] {
+			if i := strings.IndexByte(argv0, ':'); i >= 0 {
+				pkg = argv0[:i]
+			}
+		}
+		if !want[pkg] {
+			continue
+		}
+		if st, _, ok := procStat(pid); ok && st != 'Z' {
+			out[pkg] = append(out[pkg], pid)
 		}
 	}
 	return out
@@ -495,16 +579,6 @@ func portHolders(port int) []int {
 	return holders
 }
 
-// portHolder 返回一个持有给定端口 LISTEN socket 的进程及其名字；
-// 端口上没人监听（或无一持有人能归属）时 ok 为 false。
-func portHolder(port int) (pid int, name string, ok bool) {
-	holders := portHolders(port)
-	if len(holders) == 0 {
-		return 0, "", false
-	}
-	return holders[0], procName(holders[0]), true
-}
-
 // portHeldByOwn 判定给定端口的 LISTEN socket 是否由 own 里的某个 PID
 // 持有，并报告 /proc/net 是否显示该端口上有任何 LISTEN socket。
 // 端口只在“自己人持有”时才算“为我们而通”（G-P1-2）：别的进程在
@@ -540,18 +614,6 @@ func portForeignHolder(port int, own []int) (pid int, name string, ok bool) {
 		}
 	}
 	return 0, "", false
-}
-
-// portUpFor 判定一个服务的端口是否“为它而通”（G-P1-2）：只有该服务
-// 自己的进程持有该端口的 LISTEN socket 时才算通；/proc/net 里根本
-// 没有该端口的 LISTEN socket 时（例如监听者在别的网络命名空间），
-// 才回落到旧的 loopback 拨号（仅报告用）。
-func portUpFor(port int, own []int) bool {
-	held, anyListen := portHeldByOwn(port, own)
-	if anyListen {
-		return held
-	}
-	return portUp(port)
 }
 
 func procUptime(pid int) time.Duration {

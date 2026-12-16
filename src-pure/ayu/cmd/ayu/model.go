@@ -117,7 +117,9 @@ type Service struct {
 	StopCmd  string `json:"stop_cmd,omitempty"`
 	// Icon 是服务在 App 里显示的图标名（1.0.74 起，1.0.76 扩到 37 个内置图标）：""=自动按名字推断，
 	// "none"=不显示图标只留圆点，其余是内置图标名或 "letter"（首字母）。
-	Icon    string `json:"icon,omitempty"`
+	Icon string `json:"icon,omitempty"`
+	// Group 是服务页分组名（1.0.205）：只为界面分组显示，守护进程透传不读。
+	Group   string `json:"group,omitempty"`
 	Port    int    `json:"port,omitempty"`
 	URL     string `json:"url,omitempty"`
 	Match   string `json:"match,omitempty"`
@@ -134,6 +136,39 @@ type Service struct {
 	StopSignal     string   `json:"stop_signal,omitempty"`
 	StartDelaySec  int      `json:"start_delay_sec,omitempty"`
 	Env            []string `json:"env,omitempty"`
+
+	// 1.0.182 新增（全部 omitempty，旧配置读进来行为不变）：
+	// AppPackage/AppBackground 是应用模板选中的应用包名与后台启动开关，
+	// 只为表单回填，守护进程不读它启动（启动走 StartCmd）。
+	AppPackage    string `json:"app_package,omitempty"`
+	AppBackground bool   `json:"app_background,omitempty"`
+	// AppBgMode 后台启动模式："" / "home"=打开后回桌面，
+	// "service"=服务入口不弹界面；AppServiceClass 服务类名。
+	AppBgMode       string `json:"app_bg_mode,omitempty"`
+	AppServiceClass string `json:"app_service_class,omitempty"`
+	// 健康探活：HealthKind ""=关、"port"=本机 TCP、"url"=HTTP GET；
+	// HealthTarget 端口探活填端口号、网址探活填完整 URL；
+	// 间隔与连续失败次数全部由用户填，0 时按默认 60 秒 / 3 次。
+	HealthKind        string `json:"health_kind,omitempty"`
+	HealthTarget      string `json:"health_target,omitempty"`
+	HealthIntervalSec int    `json:"health_interval_sec,omitempty"`
+	HealthFailLimit   int    `json:"health_fail_limit,omitempty"`
+	// StartAfterUnlock：开机未解锁时先等，解锁后再自动拉起。
+	StartAfterUnlock bool `json:"start_after_unlock,omitempty"`
+	// DependsOn：依赖的服务 ID（""=不依赖）。等它运行中且探活通过
+	//（若配了探活）才启动自己；只管启动顺序，不连带停止。
+	DependsOn string `json:"depends_on,omitempty"`
+	// 条件运行（多项同时填时全部满足才运行）：
+	// CondCharging 充电时运行；CondWifiSSID 连上该 WiFi 时运行；
+	// CondTimeStart/CondTimeEnd 定时运行 HH:MM，起>止表示跨天。
+	CondCharging  bool   `json:"cond_charging,omitempty"`
+	CondWifiSSID  string `json:"cond_wifi_ssid,omitempty"`
+	CondTimeStart string `json:"cond_time_start,omitempty"`
+	CondTimeEnd   string `json:"cond_time_end,omitempty"`
+	// CondDisabled：用户手动关开关禁用条件规则（1.0.200）。
+	// 设了条件即启用规则，保存即生效、冷启动条件满足自动启动；
+	// 只有手动关开关才置 true，手动开/重新保存条件清掉。
+	CondDisabled bool `json:"cond_disabled,omitempty"`
 }
 
 // validIcon 校验服务/任务图标名（1.0.74 起，1.0.76 扩到 37 个内置图标，1.0.130
@@ -178,16 +213,30 @@ type Task struct {
 	// 计时锚点，而不是守护进程启动时间 d.boot，否则守护进程一重启
 	// 就从零重新计时、永远等不满间隔。
 	CreatedUnix int64 `json:"created_unix,omitempty"`
+	// 1.0.182 执行条件（全部 omitempty，旧任务行为不变）：
+	// 到点时条件不满足按 CondMiss 处理："wait"（默认）等条件满足
+	// 补跑、"skip" 跳过本次。NotifyFailOff/WakeOff 是反向开关，
+	// 旧任务没写时保持原来的发通知/息屏唤醒行为。
+	CondCharging  bool   `json:"cond_charging,omitempty"`
+	CondWifiSSID  string `json:"cond_wifi_ssid,omitempty"`
+	CondUnlock    bool   `json:"cond_unlock,omitempty"`
+	CondMiss      string `json:"cond_miss,omitempty"`
+	NotifyFailOff bool   `json:"notify_fail_off,omitempty"`
+	WakeOff       bool   `json:"wake_off,omitempty"`
 }
 
 type Config struct {
-	StorageLayout string    `json:"storage_layout,omitempty"`
-	StorageDir    string    `json:"storage_dir,omitempty"`
-	LogDir        string    `json:"log_dir,omitempty"`
-	Version       int       `json:"version"`
-	CheckSec      int       `json:"check_sec"`
-	Services      []Service `json:"services"`
-	Tasks         []Task    `json:"tasks"`
+	StorageLayout string `json:"storage_layout,omitempty"`
+	StorageDir    string `json:"storage_dir,omitempty"`
+	LogDir        string `json:"log_dir,omitempty"`
+	Version       int    `json:"version"`
+	CheckSec      int    `json:"check_sec"`
+	// CondCheckSec 旧条件检查间隔（1.0.182-1.0.200）：1.0.201
+	// 事件驱动后不再作为评估节奏/驻留参数，仅保留字段兼容
+	// 旧配置与导入导出，读到什么值都忽略。
+	CondCheckSec int       `json:"cond_check_sec,omitempty"`
+	Services     []Service `json:"services"`
+	Tasks        []Task    `json:"tasks"`
 	// LogCleanupEnabled / LogCleanupDays 是日志自动清理设定（1.0.144 起）：
 	// 开启时守护进程每天顺带清一次超过保留天数的服务/任务日志。
 	// 旧配置没有这两个字段时 clampConfigRanges 按默认开启、30 天处理
@@ -206,6 +255,12 @@ func defaultConfig(_ Paths) Config {
 		LogCleanupDays:    30,
 	}
 }
+
+// condFallbackEvery 事件源不可用时的条件评估兜底节奏（固定
+// 15 秒，不再用户可调）：事件可用时主循环等待拉长到 5 分钟
+// 安全检查，见 nextFeatureWait。保留兜底是因为 uevent/RTNETLINK
+// 在个别 ROM 可能漏报，漏报时功能靠兜底不丢。
+const condFallbackEvery = 15 * time.Second
 
 func (c Config) checkEvery() time.Duration {
 	n := c.CheckSec
@@ -245,7 +300,10 @@ func (c *Config) task(id string) *Task {
 }
 
 func validID(id string) bool {
-	if id == "" {
+	// 长度上限：ID 会拼进日志路径、state key 与通知 tag，
+	// 无上限时一条 IPC 能写进近 1MB 的 ID，之后每次 report
+	// 都带着它，拼路径还会超文件系统单段上限。
+	if id == "" || len(id) > 64 {
 		return false
 	}
 	for _, r := range id {

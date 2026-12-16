@@ -1,10 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Miuix 风格（1.0.40 起，按 LikeLucia/dict 那个项目做的）：
-         色值直接取 dict 源码（主蓝 #3482FF），浅色 #F6F6F8 底 + 白卡 + 蓝点缀。
-         结构：大标题 + 三个数字格 + 状态卡 + 筛选条 + 一张大卡装服务 + 悬浮胶囊导航。
-         跟随系统深浅（深色见 values-night）。卡片没有阴影（elevation 全是 0，
-         滚动时不留残影），只靠描边和底色区分；导航栏悬浮，不滚，不怕残影。 -->
+    <!-- KSU 配色（1.0.177 起）：浅色 #F7F7F7 灰底 + 纯白卡/导航/弹窗，
+         无描边轮廓，状态卡淡绿；深色纯黑底 + 深灰卡（values-night）。
+         玻璃版表面高光只在深色保留，浅色全关。卡片 elevation 全 0。 -->
     <color name="brand_blue">#3482ff</color>
 
     <color name="text_primary">#000000</color>
@@ -19,7 +17,7 @@
 
     <!-- 状态卡：白底 + 黑字；选中页签 pill：淡蓝底 + 蓝字 -->
     <color name="status_card_text">#000000</color>
-    <color name="tab_selected_bg">#00000000</color>
+    <!-- 1.0.203：选中 pill 改实心浅灰（原来透明、只有文字变黑），拖动/滑动时是一整块滑过去 -->
     <color name="tab_selected_text">#000000</color>
 
     <!-- 卡片：白底 + 浅灰描边；数字格/筛选条底：浅灰蓝；按钮是浅灰 tonal -->
@@ -34,9 +32,13 @@
          52% 不透明，底下的行会透出来和条里文字重合。深色版在 values-night -->
     <color name="status_bar_fill">#ffffff</color>
     <color name="glass_border">#00000000</color>
-    <color name="glass_chip_fill">#0d000000</color>
     <color name="glass_chip_border">#00000000</color>
-    <color name="nav_glass_fill">#ffffff</color>
+    <!-- 1.0.203：底部导航一点毛玻璃——约 85% 白半透明底，底下滚动内容透出来一点，
+         再靠 bg_nav_container 的顶部高光层 + 细边近似磨砂（同窗内没有公开的背景模糊 API，
+         截屏模糊要随滚动重算、开销大，不做）。其余卡片仍是实底，不动。 -->
+    <color name="nav_glass_fill">#d9ffffff</color>
+    <color name="nav_glass_border">#14000000</color>
+    <color name="nav_glass_highlight">#59ffffff</color>
 
     <!-- 磨砂卡片底（1.0.50 起）：90% 白，透一点底下的渐变，深色版在 values-night；
          1.0.62 起加到 70% 白；1.0.63 起回调到 60% 白——70% 太实，后面光斑透不出来 -->
@@ -53,7 +55,7 @@
     <!-- 主按钮：蓝底白字 -->
 
     <!-- 兼容旧名字（有引用残留时仍显示正确） -->
-    <color name="input_border">#00000000</color>
+    <color name="input_fill">#f0f0f3</color>
 
     <!-- 1.0.172：浅色背景改纯白，用户看腻了原来的淡蓝/淡绿/淡紫渐变。
          三段渐变全写白色、三个漂移光斑全透明（DriftingSpotsView 见光斑全透明
@@ -73,7 +75,6 @@
     <!-- 1.0.160：液态玻璃加强——顶部高光边（亮线）与底部镜面边，静态预渲染，
          只加在 drawable 的 layer 里，不逐帧重算；深色版在 values-night -->
     <color name="glass_edge_top">#00000000</color>
-    <color name="glass_edge_bottom">#00000000</color>
     <!-- 1.0.160：按压晕开——按下去盖一层同色 7% 淡色（浅色黑 7%，深色白 7%） -->
     <color name="press_tint">#12000000</color>
     <!-- 主按钮去蓝（1.0.114 起）：中性底 + 灰边，不再是蓝渐变 -->
@@ -86,19 +87,13 @@
     <color name="ring_track">#dce8fb</color>
     <color name="ring_arc">#3a86ff</color>
     <color name="ring_check">#2f7bff</color>
-    <color name="icon_pulse">#1faa6b</color>
-    <color name="icon_stop">#e5484d</color>
     <!-- 面板画布底色（A6-P2-5）：跟随深浅，浅色 #F5F5F7、深色 #000000 -->
     <color name="panel_bg">#f7f7f7</color>
-    <color name="icon_circle_green_bg">#e6f6ee</color>
-    <color name="icon_circle_red_bg">#fdecec</color>
     <color name="pill_fill">#f7f7f7</color>
     <color name="pill_border">#00000000</color>
     <color name="pill_selected_fill">#e9e9e9</color>
-    <color name="pill_red_fill">#fdecec</color>
     <color name="pill_warn_bg">#fdebc8</color>
     <color name="pill_warn_text">#b45309</color>
-    <color name="waves">#e9e9ee</color>
     <!-- 服务图标（1.0.74 起）：六组主色，图标名按组取 tint + bg -->
     <color name="dot_running">#22a06b</color>
     <color name="svc_icon_stopped_bg">#ececf0</color>
@@ -118,7 +113,16 @@
     <!-- 1.0.138：磨砂绿状态卡（KSU 结构 + 玻璃表面）：半透明绿 tint 盖在渐变底上，
          仍一眼看出是绿的、表示“工作正常”；深色版在 values-night。
          绿勾圆圈：圆弧 + 勾都用 #36D167（KSU 的绿），底圈是淡绿。 -->
-    <color name="status_green_fill">#defae4</color>
     <color name="check_green">#36d167</color>
     <color name="check_green_track">#b7ebc9</color>
+<!-- 1.0.210 主页照截图：绿强调/淡绿 pill 与圆底/蓝日历/状态卡渐变/卡内细线 -->
+    <color name="home_accent">#1da355</color>
+    <color name="home_accent_bg">#dff5e3</color>
+    <color name="home_green_bg">#e2f9e8</color>
+    <color name="home_blue">#2b7fff</color>
+    <color name="home_blue_bg">#e3efff</color>
+    <color name="status_grad_start">#d6f6de</color>
+    <color name="status_grad_end">#eefdf1</color>
+    <color name="tab_pill_fill">#e8e8ea</color>
+    <color name="status_version_text">#3f5a46</color>
 </resources>

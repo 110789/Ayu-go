@@ -16,9 +16,12 @@ import (
 // 卸载看门（1.0.147 移植到 1.0.150）：Android 不给被卸载的 App 回调，所以由以 root
 // 身份跑在 App 之外的守护进程自己发现 App 没了、再自清理。
 //
-// 触发条件只认数据目录消失：升级时 /data/data/com.ayugo.manager 还在，
-// 不会误触发；卸载时系统删掉整个数据目录，inotify 事件即到。不需要
-// 宽限期、不做二次确认。
+// 触发条件认设备加密区数据目录消失：升级时它还在，不会误触发；
+// 卸载时系统删掉整个 DE 目录，inotify 事件即到。不能只看
+// /data/data（凭据加密区）：重启后首次解锁前 CE 还没挂好，stat
+// 会报不存在，2026-12-16 真机就因此在开机早期误判卸载、跑了一遍
+// 清理。DE 区解锁前就在，所以判定与看门都以 DE 为准，CE 只作
+// 第二重确认：两个都不存在才算卸载。
 //
 // 事件驱动、零稳态开销：watch goroutine 只阻塞在 inotify 的 Read 上，
 // 不轮询、不新增唤醒、不动监督间隔/报告缓存/端口缓存。它只发信号，
@@ -31,9 +34,13 @@ import (
 // 固定 Android 路径（包级变量，供测试覆盖；生产值即下面这几个）。
 var (
 	// uninstallAppDataDir 是 App 的数据目录：它消失 = App 已卸载。
-	uninstallAppDataDir = "/data/data/com.ayugo.manager"
-	// uninstallAppDataParentDir 是 inotify 要盯的父目录。
-	uninstallAppDataParentDir = "/data/data"
+	uninstallAppDataDir = "/data/user_de/0/com.ayugo.manager"
+	// uninstallAppCEDataDir 是凭据加密区数据目录，只作第二重确认：
+	// 解锁前它不存在是正常的，单独消失不算卸载。
+	uninstallAppCEDataDir = "/data/data/com.ayugo.manager"
+	// uninstallAppDataParentDir 是 inotify 要盯的父目录（DE 区，
+	// 解锁前就存在，看门在开机早期也能建起来）。
+	uninstallAppDataParentDir = "/data/user_de/0"
 	// uninstallBootScriptPath 是开机脚本：卸载清理时删掉，免得下次
 	// 开机又把已删的守护进程拉起来。1.0.153 起它是唯一要删的文件：
 	// 配置根与二进制都在 DE 存储里，卸载时系统自动删。
@@ -46,7 +53,7 @@ const uninstallAppPackageName = "com.ayugo.manager"
 // “不存在”（如权限问题）时按“还在”处理：别因一次瞬时错误就把
 // 守护进程和全部服务清掉。
 func isAppDataDirGone() bool {
-	return isDirGone(uninstallAppDataDir)
+	return isDirGone(uninstallAppDataDir) && isDirGone(uninstallAppCEDataDir)
 }
 
 func isDirGone(path string) bool {

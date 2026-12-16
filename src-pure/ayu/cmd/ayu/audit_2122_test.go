@@ -642,9 +642,9 @@ func TestUnfinishedTaskKeepsRcMinusOne(t *testing.T) {
 	}
 }
 
-// 确认守护进程版本已升到 2.1.45（1.0.159，监督与开机启动竞态修复）。
+// 确认守护进程版本已升到 2.1.46（1.0.159，监督与开机启动竞态修复）。
 func TestDaemonVersion2145(t *testing.T) {
-	if version != "2.1.45" {
-		t.Fatalf("守护进程版本应为 2.1.45，得到 %s", version)
+	if version != "2.1.46" {
+		t.Fatalf("守护进程版本应为 2.1.46，得到 %s", version)
 	}
 }

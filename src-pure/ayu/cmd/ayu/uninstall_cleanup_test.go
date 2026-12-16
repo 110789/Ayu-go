@@ -20,12 +20,13 @@ import (
 // 开机脚本路径与 App 数据目录。
 func overrideUninstallPaths(t *testing.T, bootScript, appDir string) {
 	t.Helper()
-	oldApp, oldParent, oldBoot := uninstallAppDataDir, uninstallAppDataParentDir, uninstallBootScriptPath
+	oldApp, oldCE, oldParent, oldBoot := uninstallAppDataDir, uninstallAppCEDataDir, uninstallAppDataParentDir, uninstallBootScriptPath
 	uninstallAppDataDir = appDir
+	uninstallAppCEDataDir = appDir + "-ce"
 	uninstallAppDataParentDir = filepath.Dir(appDir)
 	uninstallBootScriptPath = bootScript
 	t.Cleanup(func() {
-		uninstallAppDataDir, uninstallAppDataParentDir, uninstallBootScriptPath = oldApp, oldParent, oldBoot
+		uninstallAppDataDir, uninstallAppCEDataDir, uninstallAppDataParentDir, uninstallBootScriptPath = oldApp, oldCE, oldParent, oldBoot
 	})
 }
 
@@ -519,4 +520,33 @@ func TestRunStartupUninstallCleansOrphanService(t *testing.T) {
 	// 卸载时系统自动删）；用户文件与工作二进制更不能动。
 	assertExists(t, append(append(append([]string{p.Root}, mustStay...), exeSideFiles...),
 		filepath.Join(userDir, "service.conf"), unrelated, exePath)...)
+}
+
+// 开机未解锁误判回归（2026-12-16 真机）：CE 数据目录解锁前不存在、
+// DE 还在时绝不能判卸载；DE 与 CE 都没了才是真卸载；DE 没了但
+// CE 还在也按还在处理，宁可漏清理不可误清理。
+func TestIsAppDataDirGoneNeedsBothDirs(t *testing.T) {
+	dir := t.TempDir()
+	de := filepath.Join(dir, "de")
+	ce := filepath.Join(dir, "ce")
+	overrideUninstallPaths(t, filepath.Join(dir, "ayu-go.sh"), de)
+	uninstallAppCEDataDir = ce
+	if err := os.MkdirAll(de, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if isAppDataDirGone() {
+		t.Fatal("DE 在、CE 不在（开机未解锁）误判为卸载")
+	}
+	if err := os.RemoveAll(de); err != nil {
+		t.Fatal(err)
+	}
+	if !isAppDataDirGone() {
+		t.Fatal("DE 与 CE 都不存在应判卸载")
+	}
+	if err := os.MkdirAll(ce, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if isAppDataDirGone() {
+		t.Fatal("CE 还在时不应判卸载")
+	}
 }

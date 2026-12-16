@@ -1752,6 +1752,12 @@ func (d *Daemon) runMainLoop(ctx context.Context) {
 			return
 		case <-d.uninstallCh:
 			timer.Stop()
+			// 信号只是提示，清理前复核：DE 与 CE 数据目录都在
+			// （如开机未解锁的瞬时状态）就不清理，继续监督。
+			if !isAppDataDirGone() {
+				d.lg.Printf("卸载看门信号复核未通过（App 数据目录还在），忽略")
+				continue
+			}
 			// App 已卸载：清理在主循环里同步做（与 superviseOnce
 			// 同一个 goroutine，不和监督抢跑；不新增唤醒、不改
 			// 监督间隔）；清完取消 ctx、退出。清理本身会压住

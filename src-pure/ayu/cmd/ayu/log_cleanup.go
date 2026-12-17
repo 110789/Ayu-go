@@ -464,6 +464,8 @@ func validateImportedConfig(c Config) error {
 }
 
 func (d *Daemon) importConfig(cfg []byte) error {
+	d.cfgMu.Lock()
+	defer d.cfgMu.Unlock()
 	if len(cfg) > store.MaxJSONBytes {
 		return fmt.Errorf("这个配置文件太大了（超过 %d MB）", store.MaxJSONBytes>>20)
 	}
@@ -512,7 +514,7 @@ func (d *Daemon) importConfig(cfg []byte) error {
 	if err := store.WriteBytes(cfgPath, data); err != nil {
 		return err
 	}
-	if err := d.reloadConfigFromDisk(); err != nil {
+	if err := d.reloadConfigLocked(); err != nil {
 		if oldErr == nil {
 			_ = store.WriteBytes(cfgPath, oldData)
 		} else {

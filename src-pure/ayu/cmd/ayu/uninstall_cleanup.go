@@ -37,11 +37,17 @@ func procExists(pid int) bool {
 	return ok && st != 'Z'
 }
 
-// clearTaskProc 清掉任务的 PID 登记（execTask 结束时调）。
-func (d *Daemon) clearTaskProc(id string) {
+// clearTaskProcIf 只清与本轮登记一致的 PID（1.0.221：上一轮
+// 返回不能删下一轮刚登记的新 PID）。pid=0 表示本轮没登记过。
+func (d *Daemon) clearTaskProcIf(id string, pid int, start string) {
+	if pid == 0 {
+		return
+	}
 	d.mu.Lock()
-	delete(d.taskProcs, id)
-	delete(d.taskProcStarts, id)
+	if d.taskProcs[id] == pid && d.taskProcStarts[id] == start {
+		delete(d.taskProcs, id)
+		delete(d.taskProcStarts, id)
+	}
 	d.mu.Unlock()
 }
 

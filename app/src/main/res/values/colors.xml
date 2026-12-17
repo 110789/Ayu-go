@@ -6,14 +6,14 @@
     <color name="brand_blue">#3482ff</color>
 
     <color name="text_primary">#000000</color>
-    <color name="text_secondary">#6f6f6f</color>
-    <color name="text_muted">#9a9a9a</color>
+    <color name="text_secondary">#595959</color>
+    <color name="text_muted">#767676</color>
     <color name="log_bg">#ffffff</color>
     <color name="log_text">#181a20</color>
 
     <color name="danger">#e5484d</color>
     <color name="running_green">#3482ff</color>
-    <color name="dot_stopped">#aeb4c8</color>
+    <color name="dot_stopped">#9aa1b5</color>
 
     <!-- 状态卡：白底 + 黑字；选中页签 pill：淡蓝底 + 蓝字 -->
     <color name="status_card_text">#000000</color>
@@ -124,5 +124,5 @@
     <color name="status_grad_start">#d6f6de</color>
     <color name="status_grad_end">#eefdf1</color>
     <color name="tab_pill_fill">#e8e8ea</color>
-    <color name="status_version_text">#3f5a46</color>
+    <color name="status_version_text">#33503c</color>
 </resources>

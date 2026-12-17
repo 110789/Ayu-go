@@ -40,6 +40,7 @@ type processEvents struct {
 	watches             map[string]processWatch
 	byFD                map[int]processWatch
 	unsupported         map[string]procInfo
+	deadNotified        map[string]procInfo
 	done                chan struct{}
 	notify              func()
 	open                func(int) (int, error)
@@ -55,7 +56,7 @@ func newProcessEvents(notify func()) (*processEvents, error) {
 		syscall.Close(ep)
 		return nil, err
 	}
-	m := &processEvents{epfd: ep, stopRead: pipe[0], stopWrite: pipe[1], watches: map[string]processWatch{}, byFD: map[int]processWatch{}, unsupported: map[string]procInfo{}, done: make(chan struct{}), notify: notify, open: openProcessEvent}
+	m := &processEvents{epfd: ep, stopRead: pipe[0], stopWrite: pipe[1], watches: map[string]processWatch{}, byFD: map[int]processWatch{}, unsupported: map[string]procInfo{}, deadNotified: map[string]procInfo{}, done: make(chan struct{}), notify: notify, open: openProcessEvent}
 	event := &syscall.EpollEvent{Events: syscall.EPOLLIN, Fd: int32(m.stopRead)}
 	if err := syscall.EpollCtl(ep, syscall.EPOLL_CTL_ADD, m.stopRead, event); err != nil {
 		syscall.Close(pipe[0])
@@ -100,6 +101,11 @@ func (m *processEvents) sync(targets map[string]procInfo) error {
 			delete(m.unsupported, id)
 		}
 	}
+	for id, p := range m.deadNotified {
+		if next, ok := targets[id]; !ok || !sameProcess(p, next) {
+			delete(m.deadNotified, id)
+		}
+	}
 	var firstError error
 	for id, p := range targets {
 		if w, ok := m.watches[id]; ok && sameProcess(w.info, p) {
@@ -109,13 +115,21 @@ func (m *processEvents) sync(targets map[string]procInfo) error {
 			continue
 		}
 		if !procAlive(p.PID, p.Start) {
-			needNotify = true
+			// 1.0.221：同一已死登记只通知一次。原来每次 sync 都 notify，
+			// 监督 tick 又 sync 同一死 PID，主循环忙转烧 CPU。
+			if prior, ok := m.deadNotified[id]; !ok || !sameProcess(prior, p) {
+				m.deadNotified[id] = p
+				needNotify = true
+			}
 			continue
 		}
 		fd, err := m.open(p.PID)
 		if err != nil {
 			if errors.Is(err, syscall.ESRCH) {
-				needNotify = true
+				if prior, ok := m.deadNotified[id]; !ok || !sameProcess(prior, p) {
+					m.deadNotified[id] = p
+					needNotify = true
+				}
 				continue
 			}
 			m.unsupported[id] = p
@@ -127,7 +141,10 @@ func (m *processEvents) sync(targets map[string]procInfo) error {
 		// Birth-time recheck closes the PID reuse race between /proc and pidfd_open.
 		if !procAlive(p.PID, p.Start) {
 			_ = syscall.Close(fd)
-			needNotify = true
+			if prior, ok := m.deadNotified[id]; !ok || !sameProcess(prior, p) {
+				m.deadNotified[id] = p
+				needNotify = true
+			}
 			continue
 		}
 		m.token++

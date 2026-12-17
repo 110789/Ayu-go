@@ -54,7 +54,7 @@ func splitShellWords(s string) []string {
 			inSingle = !inSingle
 		case r == '"' && !inSingle:
 			inDouble = !inDouble
-		case (r == ' ' || r == '\t' || r == '\n') && !inSingle && !inDouble:
+		case (r == ' ' || r == '\t' || r == '\n' || r == ';' || r == '|' || r == '&') && !inSingle && !inDouble:
 			flush()
 		default:
 			cur.WriteRune(r)
@@ -164,6 +164,9 @@ func (d *Daemon) scanStartCmdInstance(s Service) []int {
 	script := startCmdScriptPath(s.StartCmd)
 	if script == "" {
 		return nil
+	}
+	if !filepath.IsAbs(script) && s.Dir != "" {
+		script = filepath.Join(s.Dir, script)
 	}
 	found := scanCmdline(script)
 	found = append(found, scanExeInDir(filepath.Dir(script))...)

@@ -50,6 +50,11 @@ func TestCandidateConfirmTiming(t *testing.T) {
 	if w := candidateConfirmWait(t0.Add(2*time.Second), t0.Add(2*time.Second), t0); w != time.Second {
 		t.Fatalf("未知滞留应约 1 秒后重评，得到 %v", w)
 	}
+	// 1.0.221：候选滞留进退避档后驻留终点早已过，等待应按采样
+	// 间隔算，不能返回负数让主循环 200ms 空转。
+	if w := candidateConfirmWait(t0.Add(20*time.Second), t0.Add(20*time.Second), t0); w != 5*time.Second {
+		t.Fatalf("退避档应等满采样间隔，得到 %v", w)
+	}
 }
 
 // 有候选（服务或 wifi@ 任务）时 nextFeatureWait 提前到确认
@@ -90,7 +95,7 @@ func TestEnvKickInvalidatesWifiCache(t *testing.T) {
 	f := d.features()
 	d.mu.Lock()
 	d.cfg.Services = append(d.cfg.Services, Service{ID: "w", Name: "w", Kind: "app", CondWifiSSID: "阿佑"})
-	f.wifiCache, f.wifiKnown, f.wifiCacheAt = "", true, time.Now() // 事件前的旧读数
+	f.wifiCacheList, f.wifiKnown, f.wifiCacheAt = nil, true, time.Now() // 事件前的旧读数
 	d.mu.Unlock()
 
 	d.kick()

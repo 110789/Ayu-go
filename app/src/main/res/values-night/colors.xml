@@ -6,14 +6,14 @@
     <color name="brand_blue">#5c9bff</color>
 
     <color name="text_primary">#ffffff</color>
-    <color name="text_secondary">#a8adb8</color>
-    <color name="text_muted">#8b90a5</color>
+    <color name="text_secondary">#c3c8d2</color>
+    <color name="text_muted">#a6acbd</color>
     <color name="log_bg">#ff1f1f22</color>
     <color name="log_text">#e8e6f0</color>
 
     <color name="danger">#f97066</color>
     <color name="running_green">#5c9bff</color>
-    <color name="dot_stopped">#7a7f96</color>
+    <color name="dot_stopped">#8d93a8</color>
 
     <!-- 状态卡：深灰底 + 白字；选中页签 pill：深蓝底 + 亮蓝字 -->
     <color name="status_card_text">#ffffff</color>
@@ -103,7 +103,7 @@
     <color name="svc_bg_orange">#3d2c1a</color>
     <color name="svc_tint_teal">#2bc5c5</color>
     <color name="svc_bg_teal">#173a3a</color>
-    <color name="svc_tint_gray">#a8adb8</color>
+    <color name="svc_tint_gray">#c3c8d2</color>
     <color name="svc_bg_gray">#2e2e33</color>
 <!-- 1.0.210 主页深色适配 -->
     <color name="home_accent">#4ade80</color>
@@ -114,5 +114,5 @@
     <color name="status_grad_start">#173d28</color>
     <color name="status_grad_end">#1e4a33</color>
     <color name="tab_pill_fill">#2c2c30</color>
-    <color name="status_version_text">#a8c8b0</color>
+    <color name="status_version_text">#bcd8c2</color>
 </resources>

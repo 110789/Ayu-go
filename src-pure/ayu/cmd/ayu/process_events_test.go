@@ -140,3 +140,22 @@ func TestLegacyMatchingServiceCachedNotScannedEveryTick(t *testing.T) {
 		t.Fatal("legacy PID not cached", cached)
 	}
 }
+
+// 1.0.221：同一已死登记 PID 反复 sync 只通知一次，别让监督主循环忙转。
+func TestProcessEventDeadTargetNotifiesOnce(t *testing.T) {
+	var notices int32
+	events, err := newProcessEvents(func() { atomic.AddInt32(&notices, 1) })
+	if err != nil {
+		t.Skip(err)
+	}
+	defer events.close()
+	targets := map[string]procInfo{"dead": {PID: 999999, Start: "1"}}
+	for i := 0; i < 5; i++ {
+		if err := events.sync(targets); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := atomic.LoadInt32(&notices); got != 1 {
+		t.Fatal("dead target notified repeatedly", got)
+	}
+}

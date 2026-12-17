@@ -141,7 +141,31 @@ func (d *Daemon) schedStep(now time.Time) (time.Time, time.Time) {
 	var taskNext time.Time
 	// 同一轮多个到点任务共用一份条件读数快照，不各 fork
 	// 一次 cmd wifi status。
-	ssidFn, chargingFn, unlockFn := d.condReaders()
+	ssidsFn, chargingFn, unlockFn := d.condReadersMulti()
+	// 1.0.221：busy/skip/刚触发分支也要算下一次并布唤醒闹钟，
+	// 原来直接 continue 把闹钟解除，息屏到点不醒。
+	considerNext := func(t Task, tr spec.Trigger, last spec.Last, base time.Time) {
+		n, ok := tr.Next(now, last, base)
+		if ok && !n.After(now) {
+			switch tr.Kind {
+			case spec.Daily, spec.Week, spec.Month:
+				n, ok = tr.Next(now.Add(spec.CatchUp+time.Minute), spec.Last{SchedDay: spec.DayKey(now)}, base)
+			case spec.Every:
+				n, ok = now.Add(tr.Interval), true
+			default:
+				ok = false
+			}
+		}
+		if !ok {
+			return
+		}
+		if n.Before(next) {
+			next = n
+		}
+		if !t.WakeOff && (taskNext.IsZero() || n.Before(taskNext)) {
+			taskNext = n
+		}
+	}
 	for _, t := range cfg.Tasks {
 		if !t.Enabled {
 			continue
@@ -162,12 +186,6 @@ func (d *Daemon) schedStep(now time.Time) (time.Time, time.Time) {
 		schedParseLoggedMu.Lock()
 		delete(schedParseLogged, t.ID)
 		schedParseLoggedMu.Unlock()
-		d.mu.Lock()
-		busy := d.running[t.ID]
-		d.mu.Unlock()
-		if busy {
-			continue
-		}
 		last := d.lastOf(t.ID)
 		// boot@ 任务以系统开机时间为基线（守护进程重启不算开机，
 		// 不应重跑）；every@ 从未跑过时以任务创建时间（CreatedUnix）
@@ -188,22 +206,23 @@ func (d *Daemon) schedStep(now time.Time) (time.Time, time.Time) {
 			// 事件触发由 featureTick 按状态翻转判定，不走时刻表。
 			continue
 		}
-		if tr.Due(now, last, base) {
-			if skipNewTaskCatchUp(t, tr, last, now) {
-				continue
-			}
-			d.fireTask(t, now, ssidFn, chargingFn, unlockFn)
+		d.mu.Lock()
+		busy := d.running[t.ID]
+		d.mu.Unlock()
+		if busy {
+			considerNext(t, tr, last, base)
 			continue
 		}
-		if n, ok := tr.Next(now, last, base); ok {
-			if n.Before(next) {
-				next = n
+		if tr.Due(now, last, base) {
+			if skipNewTaskCatchUp(t, tr, last, now) {
+				considerNext(t, tr, last, base)
+				continue
 			}
-			// 息屏唤醒关掉的任务不布唤醒闹钟，到点靠下次醒来补判定。
-			if !t.WakeOff && (taskNext.IsZero() || n.Before(taskNext)) {
-				taskNext = n
-			}
+			d.fireTaskMulti(t, now, ssidsFn, chargingFn, unlockFn)
+			considerNext(t, tr, d.lastOf(t.ID), base)
+			continue
 		}
+		considerNext(t, tr, last, base)
 	}
 	return next, taskNext
 }
@@ -232,8 +251,10 @@ func taskShell() string {
 // execTask 执行一条任务。notifyOnFail 只对定时触发的任务为真：
 // 失败时发一条通知；手动点的任务用户就在 App 里看着结果，不用再通知。
 func (d *Daemon) execTask(t Task, notifyOnFail bool) (rc int, out string) {
-	// 任务结束（正常、超时、被卸载清理杀掉）时清掉 PID 登记。
-	defer d.clearTaskProc(t.ID)
+	// 任务结束时清掉自己的 PID 登记（只删与本轮一致的那条，
+	// 下一轮已登记的新 PID 不能被上一轮误删，1.0.221）。
+	taskPid, taskPidStart := 0, ""
+	defer func() { d.clearTaskProcIf(t.ID, taskPid, taskPidStart) }()
 	defer func() {
 		// 任务执行里的 panic 只记日志、按失败收尾，不能把整个
 		// 守护进程拖垮，也不能让任务永远卡在 Running。
@@ -337,6 +358,8 @@ func (d *Daemon) execTask(t Task, notifyOnFail bool) (rc int, out string) {
 	}
 	cmd.Stdout = w
 	cmd.Stderr = w
+	// 后台孙进程继承 pipe 时 shell 退出后 Wait 不无限等 EOF（1.0.221）。
+	cmd.WaitDelay = time.Second
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
 	rc = 0
@@ -353,14 +376,20 @@ func (d *Daemon) execTask(t Task, notifyOnFail bool) (rc int, out string) {
 		if d.taskProcStarts == nil {
 			d.taskProcStarts = map[string]string{}
 		}
-		d.taskProcs[t.ID] = cmd.Process.Pid
-		d.taskProcStarts[t.ID] = procStartTime(cmd.Process.Pid)
+		taskPid = cmd.Process.Pid
+		taskPidStart = procStartTime(cmd.Process.Pid)
+		d.taskProcs[t.ID] = taskPid
+		d.taskProcStarts[t.ID] = taskPidStart
 		d.mu.Unlock()
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
 		select {
 		case err := <-done:
-			rc = exitCode(err)
+			if errors.Is(err, exec.ErrWaitDelay) {
+				rc = 0 // shell 已成功退出，只是后台孙进程占着 pipe
+			} else {
+				rc = exitCode(err)
+			}
 		case <-ctx.Done():
 			// 超时与正常完成可能同时就绪：先非阻塞看一眼 done，
 			// 进程若已在超时那一刻退出，按正常完成算，不误判 124。

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // 2.1.33 端口归属缓存：缓存命中不扫、无缓存扫一次、进程号变了重扫、
@@ -78,7 +79,7 @@ func TestPortOwnCacheHit(t *testing.T) {
 	svc := Service{ID: "s1", Name: "s1", Port: port}
 	d.mu.Lock()
 	d.portOwn = map[string]portOwnEntry{
-		"s1": {port: port, pids: []int{me}, held: true, anyListen: true},
+		"s1": {at: time.Now(), port: port, pids: []int{me}, held: true, anyListen: true},
 	}
 	d.mu.Unlock()
 	up, ok := d.cachedPortUp(svc, []int{me})
@@ -90,7 +91,7 @@ func TestPortOwnCacheHit(t *testing.T) {
 	}
 	// 缓存里记的是“外来进程占着”：同样直接返回，不扫。
 	d.mu.Lock()
-	d.portOwn["s1"] = portOwnEntry{port: port, pids: []int{me}, held: false, anyListen: true}
+	d.portOwn["s1"] = portOwnEntry{at: time.Now(), port: port, pids: []int{me}, held: false, anyListen: true}
 	d.mu.Unlock()
 	up, ok = d.cachedPortUp(svc, []int{me})
 	if !ok || up {
@@ -109,7 +110,7 @@ func TestPortOwnCacheMiss(t *testing.T) {
 	}
 	d.mu.Lock()
 	d.portOwn = map[string]portOwnEntry{
-		"s1": {port: port, pids: []int{me}, held: true, anyListen: true},
+		"s1": {at: time.Now(), port: port, pids: []int{me}, held: true, anyListen: true},
 	}
 	d.mu.Unlock()
 	// 进程号变了：未命中。
@@ -136,7 +137,7 @@ func TestPortOwnCachePIDChangeRescans(t *testing.T) {
 	// 旧缓存：测试进程持有端口。
 	d.mu.Lock()
 	d.portOwn = map[string]portOwnEntry{
-		"s1": {port: port, pids: []int{me}, held: true, anyListen: true},
+		"s1": {at: time.Now(), port: port, pids: []int{me}, held: true, anyListen: true},
 	}
 	d.mu.Unlock()
 	// 服务换了进程（sleep）：缓存未命中。

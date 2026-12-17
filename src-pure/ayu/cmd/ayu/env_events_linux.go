@@ -60,6 +60,8 @@ type envEvents struct {
 	mu      sync.Mutex
 	fds     []int
 	sockFds []int // 可 Shutdown 唤醒阻塞 Recv 的套接字 fd
+	stopR   int   // inotify 停止管道读端（epoll 监听，close 时唤醒）
+	stopW   int
 	closed  bool
 	onExit  func(kind string) // 某一路 loop 非主动退出时回调（清 env 标志降级兜底）
 
@@ -100,6 +102,8 @@ func irrelevantIface(name string) bool {
 
 func newEnvEvents(notify func(), onExit func(kind string)) (*envEvents, error) {
 	e := &envEvents{
+		stopR:    -1,
+		stopW:    -1,
 		onExit:   onExit,
 		coalesce: newEnvNotifyCoalescer(300*time.Millisecond, notify),
 	}
@@ -124,7 +128,7 @@ func newEnvEvents(notify func(), onExit func(kind string)) (*envEvents, error) {
 		e.failed = append(e.failed, fmt.Sprintf("uevent: %v", err))
 	}
 	// inotify：CE 父目录（解锁）+ power_supply 目录（充电兜底）。
-	if ino, err := syscall.InotifyInit1(syscall.IN_CLOEXEC); err == nil {
+	if ino, err := syscall.InotifyInit1(syscall.IN_CLOEXEC | syscall.IN_NONBLOCK); err == nil {
 		watched := 0
 		for _, dir := range []string{"/data/data", "/data/user/0", "/sys/class/power_supply"} {
 			_, werr := syscall.InotifyAddWatch(ino, dir, syscall.IN_CREATE|syscall.IN_MOVED_TO|syscall.IN_ATTRIB)
@@ -138,6 +142,10 @@ func newEnvEvents(notify func(), onExit func(kind string)) (*envEvents, error) {
 		if watched > 0 {
 			e.fds = append(e.fds, ino)
 			e.sources = append(e.sources, "inotify")
+			var pipeFds [2]int
+			if err := syscall.Pipe(pipeFds[:]); err == nil {
+				e.stopR, e.stopW = pipeFds[0], pipeFds[1]
+			}
 			go e.inotifyLoop(ino)
 		} else {
 			syscall.Close(ino)
@@ -349,15 +357,41 @@ func rtattrString(attrs []byte, want uint16) string {
 
 func (e *envEvents) inotifyLoop(fd int) {
 	defer e.loopExited("unlock")
+	// 1.0.221：非阻塞 fd + epoll + 停止管道。原来阻塞 Read，
+	// close 关 fd 唤不醒，panic 重进每轮泄漏一个 goroutine。
+	ep, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
+	if err != nil {
+		return
+	}
+	defer syscall.Close(ep)
+	_ = syscall.EpollCtl(ep, syscall.EPOLL_CTL_ADD, fd, &syscall.EpollEvent{Events: syscall.EPOLLIN, Fd: int32(fd)})
+	if e.stopR >= 0 {
+		_ = syscall.EpollCtl(ep, syscall.EPOLL_CTL_ADD, e.stopR, &syscall.EpollEvent{Events: syscall.EPOLLIN, Fd: int32(e.stopR)})
+	}
 	buf := make([]byte, 4096)
+	events := make([]syscall.EpollEvent, 4)
 	for {
-		n, err := syscall.Read(fd, buf)
-		now := time.Now()
-		if err != nil || n <= 0 {
+		nEv, err := syscall.EpollWait(ep, events, -1)
+		if err != nil {
+			if err == syscall.EINTR {
+				continue
+			}
 			return
 		}
-		for i := 0; i < parseInotify(buf[:n]); i++ {
-			e.emit(now)
+		for i := 0; i < nEv; i++ {
+			if int(events[i].Fd) == e.stopR {
+				return
+			}
+			for {
+				n, rerr := syscall.Read(fd, buf)
+				if rerr != nil || n <= 0 {
+					break
+				}
+				now := time.Now()
+				for j := 0; j < parseInotify(buf[:n]); j++ {
+					e.emit(now)
+				}
+			}
 		}
 	}
 }
@@ -386,6 +420,9 @@ func (e *envEvents) close() {
 	}
 	e.closed = true
 	e.coalesce.stop()
+	if e.stopW >= 0 {
+		_, _ = syscall.Write(e.stopW, []byte{1})
+	}
 	for _, fd := range e.sockFds {
 		// Shutdown 唤醒阻塞中的 Recvfrom（单 Close 在 Linux
 		// 上不保证唤醒另一线程的 recv）。
@@ -393,6 +430,14 @@ func (e *envEvents) close() {
 	}
 	for _, fd := range e.fds {
 		syscall.Close(fd)
+	}
+	if e.stopR >= 0 {
+		syscall.Close(e.stopR)
+		e.stopR = -1
+	}
+	if e.stopW >= 0 {
+		syscall.Close(e.stopW)
+		e.stopW = -1
 	}
 }
 

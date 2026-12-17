@@ -345,7 +345,7 @@ public final class SvcIcon {
             f.setBackground(bg);
             android.widget.TextView tv = new android.widget.TextView(ctx);
             tv.setText(letterFor(name));
-            tv.setTextSize(21);
+            tv.setTextSize(Math.round(sizeDp * 0.48f)); // 1.0.223：随图标块缩放（40dp→19sp）
             tv.setTypeface(null, android.graphics.Typeface.BOLD);
             tv.setTextColor(0xffffffff);
             tv.setGravity(android.view.Gravity.CENTER);
@@ -380,7 +380,7 @@ public final class SvcIcon {
             iv.setColorFilter(active ? 0xffffffff : ctx.getColor(R.color.dot_stopped),
                     android.graphics.PorterDuff.Mode.SRC_IN);
         }
-        int pad = dp(ctx, 9);
+        int pad = dp(ctx, Math.round(sizeDp * 0.225f));
         iv.setPadding(pad, pad, pad, pad);
         iv.setLayoutParams(new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,

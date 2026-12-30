@@ -4,7 +4,7 @@
 
 ## 下载
 
-- 当前版本：[v1.0.354](https://github.com/110789/Ayu-go/releases/tag/v1.0.354)
+- 当前版本：[v1.0.363](https://github.com/110789/Ayu-go/releases/tag/v1.0.363)
 - 安装包：`Ayu-go.apk`
 - 下载地址：[Releases](https://github.com/110789/Ayu-go/releases)
 
